@@ -1,9 +1,10 @@
 # Blackcoin More Pre-V3.2 Fee Double-Counting Bug & Mainnet Incident Report
 
 **Date:** 2026-11-30  
-**Affected Versions:** Blackcoin More Core 22.x through v26.2.x and v28.4.x (pre-Protocol V3.2)  
-**Remediation Gate:** Protocol V3.2 (`nProtocolV3_2Time = 1796043600`, **2026-11-30 13:00:00 UTC**)  
-**Audit Snapshot Height:** `6,130,971` (verified via `txindex` + `coinstatsindex` on mainnet)
+**Affected Versions:** Blackcoin More Core 22.x through v26.2.0 and v28.4.0 (pre-Protocol V3.2)  
+**Fixed Versions:** Blackcoin More **v26.2.1** and **v28.4.1**  
+**Status:** **RESOLVED — Proof-of-Stake Protocol V3.2 ACTIVE** (`nProtocolV3_2Time = 1796043600`, `2026-11-30 13:00:00 UTC`) as of mainnet block **`6,131,097`** (`28612872c6c56b9d0cc5ffa428cd6e698f700c3af8e937bae26a56f281bdea68`, `2026-11-30 13:00:32 UTC`)  
+**Audit Snapshot Height:** `6,130,971` (verified via `txindex` + `coinstatsindex` on mainnet; post-activation verified through `6,131,190`)
 
 ---
 
@@ -15,7 +16,7 @@ Between **2026-11-21** (`H=6119547`) and **2026-11-29** (`H=6129368`), an attack
 
 As of block `6,130,971`, **`35,554.62559170 BLK`** (virtually 100% of the attacker's initial capital + net inflated profit) remains unspent in 4 UTXOs on the attacker's addresses (`BTkBpzBK...` and `BNEUbSDg...`).
 
-Protocol V3.2 (`1796043600`, **2026-11-30 13:00:00 UTC**) permanently closes this bug on the very first block with `block.GetBlockTime() > 1796043600`.
+**Proof-of-Stake Protocol V3.2** (`1796043600`, **2026-11-30 13:00:00 UTC**) is now **active on mainnet**—it activated cleanly at block **`6,131,097`** (`28612872c6c56b9d0cc5ffa428cd6e698f700c3af8e937bae26a56f281bdea68`, `nTime = 1796043632`, `2026-11-30 13:00:32 UTC`), permanently closing this bug for every block with `block.GetBlockTime() > 1796043600`.
 
 ---
 
@@ -117,6 +118,13 @@ Starting at `H=6119547` (1 block after `defaultAssumeValid = 6119546`), the atta
 | `6130396` | `2026-11-29 23:53:52` (`1795996432`) | `e5b1f83f9c585ff4...` | Fee-tx `5635567f803b9962...` + Coinstake `cfd6b70d94c87365...` | Attacker's 8th attempt (`8,791.47922228 → 126.58524816` to `BNEUbSDg...`, **fee = `8,664.89397412 BLK`**) reached the public mempool. The **honest dev-fund staker** (`BKDvboD1CzZ5KycP1FRSXRoi7XXhHoQhS1`, input `411.20968000 BLK`) won the block and claimed exactly **`1×` fees** (`8,664.90366412 + 1.50 = 8,666.40366412`), outputting `4,538.80 + 4,538.81334412 = 9,077.61334412 BLK`. | **`0.00000000`** *(attacker lost `8,664.89 BLK`)* |
 | `6130921` | `2026-11-30 09:42:08` (`1796031728`) | `6e5de60fe44997c3...` | Burn tx `553db0d581743da9...` | Immediately after 500-block maturity (`6130396 + 500 = 6130896`), the dev-fund wallet owner burned the entire coinstake output (**`9,077.61289112 BLK`**) via `OP_RETURN "Blackcoin More "` (`426c61636b636f696e204d6f726520`). | **`-9,077.61289112`** |
 
+### Phase 4: Proof-of-Stake Protocol V3.2 Activation (`2026-11-30 13:00:32 UTC`)
+
+| Height | Timestamp (UTC) | Block Hash | Event | Supply Effect |
+| ---: | :--- | :--- | :--- | ---: |
+| `6131096` | `2026-11-30 13:00:00` (`1796043600`) | `eb777df99b17f9a9...` | Final pre-V3.2 block (`nTime == nProtocolV3_2Time`). | `0.00000000` |
+| `6131097` | `2026-11-30 13:00:32` (`1796043632`) | `28612872c6c56b9d...` | **First Proof-of-Stake Protocol V3.2 block (`nTime > 1796043600`).** Double-fee bug permanently closed on mainnet. | `0.00000000` |
+
 ---
 
 ## 4. Supply Accounting & Current Location of Attacker Funds (`H=6130971`)
@@ -147,9 +155,9 @@ Virtually 100% of the attacker's capital (`~10,331` seed + `33,879` inflated −
 
 ---
 
-## 5. Remediation: Protocol V3.2 (`1796043600`, 2026-11-30 13:00:00 UTC)
+## 5. Remediation: Proof-of-Stake Protocol V3.2 (Active at Block `6,131,097`)
 
-Both **Blackcoin More `26.2.1`** (`src/validation.cpp:2374, 2444`) and **`28.4.1`** (`src/validation.cpp:2671, 2742`, commits `87bf9236c8` / `ddf6c16bfe` and `e5ef59148c`) permanently close this bug via two independent checks gated on `IsProtocolV3_2(block.GetBlockTime())` (`block.GetBlockTime() > 1796043600`):
+Both **Blackcoin More `26.2.1`** (`src/validation.cpp:2374, 2444`) and **`28.4.1`** (`src/validation.cpp:2671, 2742`, commits `87bf9236c8` / `ddf6c16bfe` and `e5ef59148c`) permanently closed this bug via two independent consensus checks now enforced on mainnet under `IsProtocolV3_2(block.GetBlockTime())` (`block.GetBlockTime() > 1796043600`):
 
 1. **Remove the duplicate fee addition:**
    ```cpp
@@ -171,5 +179,5 @@ Both **Blackcoin More `26.2.1`** (`src/validation.cpp:2374, 2444`) and **`28.4.1
    }
    ```
 
-Because Blackcoin's `GetMedianTimePast()` returns `GetBlockTime()` post-V2 (`src/chain.h:312-316`) and `ContextualCheckBlockHeader()` enforces `block.GetBlockTime() > pindexPrev->GetMedianTimePast()` (`src/validation.cpp:4302`), block timestamps are strictly monotonic—so the **very first block** with `nTime > 1796043600` permanently locks every subsequent block into Protocol V3.2 with no MTP lag.
+Because Blackcoin's `GetMedianTimePast()` returns `GetBlockTime()` post-V2 (`src/chain.h:312-316`) and `ContextualCheckBlockHeader()` enforces `block.GetBlockTime() > pindexPrev->GetMedianTimePast()` (`src/validation.cpp:4302`), block timestamps are strictly monotonic—so block **`6,131,097`** (`28612872c6c56b9d0cc5ffa428cd6e698f700c3af8e937bae26a56f281bdea68`, `nTime = 1796043632`, immediately following the final pre-V3.2 block `6,131,096` at `nTime = 1796043600`) permanently locked mainnet into Protocol V3.2 with no MTP lag.
 
