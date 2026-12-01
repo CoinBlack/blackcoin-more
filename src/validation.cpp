@@ -2511,6 +2511,16 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     uint256 hashPrevBlock = pindex->pprev == nullptr ? uint256() : pindex->pprev->GetBlockHash();
     assert(hashPrevBlock == view.GetBestBlock());
 
+    // Defense-in-depth (including -reindex-chainstate): enforce PoW cutoff and header/body PoS parity
+    if (pindex->nHeight > params.GetConsensus().nLastPOWBlock && block.IsProofOfWork()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "reject-pow",
+                             strprintf("%s: reject proof-of-work at height %d", __func__, pindex->nHeight));
+    }
+    if (!fJustCheck && pindex->IsProofOfStake() != block.IsProofOfStake()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-block-type-mismatch",
+                             "block PoS/PoW type does not match block index header flags");
+    }
+
     // blackcoin: Check proof-of-stake
     if (block.IsProofOfStake() && params.GetConsensus().IsProtocolV3(block.GetBlockTime())) {
         LogPrint(BCLog::COINSTAKE, "ContextualCheckBlock: CheckProofOfStake called, kernel=%s:%d, tx=%s\n",
@@ -4055,6 +4065,12 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     if (block.fChecked)
         return true;
 
+    // Check the merkle root before PoW/body-type header checks so a mutated body
+    // cannot mark a valid PoS header as BLOCK_FAILED_VALID.
+    if (fCheckMerkleRoot && !CheckMerkleRoot(block, state)) {
+        return false;
+    }
+
     // Check that the header is valid (particularly PoW).  This is mostly
     // redundant with the call in AcceptBlockHeader.
     if (!CheckBlockHeader(block, state, consensusParams, chainstate, fCheckPOW && block.IsProofOfWork()))
@@ -4063,11 +4079,6 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     // Signet only: check block solution
     if (consensusParams.signet_blocks && fCheckPOW && !CheckSignetBlockSolution(block, consensusParams)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-signet-blksig", "signet block signature validation failure");
-    }
-
-    // Check the merkle root.
-    if (fCheckMerkleRoot && !CheckMerkleRoot(block, state)) {
-        return false;
     }
 
     // All potential-corruption validation must be done before we do any
@@ -4331,6 +4342,25 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, const ChainstateManager& chainman, const CBlockIndex* pindexPrev)
 {
     const int nHeight = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
+
+    // Re-validate PoS/PoW-dependent header rules against the actual block body
+    // (header.nFlags is not covered by the block hash).
+    if (pindexPrev != nullptr) {
+        const Consensus::Params& consensusParams = chainman.GetConsensus();
+        const bool fProofOfStake = block.IsProofOfStake();
+        if (block.nBits != GetNextTargetRequired(pindexPrev, consensusParams, fProofOfStake)) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits",
+                                 strprintf("%s: incorrect %s", __func__, !fProofOfStake ? "proof-of-work" : "proof-of-stake"));
+        }
+        if (nHeight > consensusParams.nLastPOWBlock && !fProofOfStake) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "reject-pow",
+                                 strprintf("%s: reject proof-of-work at height %d", __func__, nHeight));
+        }
+        if (nHeight > consensusParams.nLastPOWBlock && !CheckStakeBlockTimestamp(block.GetBlockTime())) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-pos-time",
+                                 "incorrect pos block timestamp");
+        }
+    }
 
     // Enforce BIP113 (Median Time Past).
     bool enforce_locktime_median_time_past{false};
@@ -4658,6 +4688,16 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         }
         LogError("%s: %s\n", __func__, state.ToString());
         return false;
+    }
+
+    // Reconcile cached header nFlags with the validated block body
+    if (pindex->IsProofOfStake() != block.IsProofOfStake()) {
+        if (block.IsProofOfStake()) {
+            pindex->nFlags |= CBlockIndex::BLOCK_PROOF_OF_STAKE;
+        } else {
+            pindex->nFlags &= ~CBlockIndex::BLOCK_PROOF_OF_STAKE;
+        }
+        m_blockman.m_dirty_blockindex.insert(pindex);
     }
 
     // Header is valid/has work, merkle tree and segwit merkle tree are good...RELAY NOW
