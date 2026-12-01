@@ -121,8 +121,8 @@ public:
         consensus.nStakeTimestampMask = 0xf; // 15
         consensus.nCoinbaseMaturity = 500;
 
-        consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000053e76941638097bf6ab"); // block 6119546
-        consensus.defaultAssumeValid = uint256S("0x312d3921b8527d96c1f8f7b241e17bde843f01dc5012c71ff97a60d9a51ba945"); // block 6119546
+        consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000542112c5c54c4dfb718"); // block 6132000
+        consensus.defaultAssumeValid = uint256S("0xee039f515464a3bc12fc539a2591a72dbb48807656fdb4a53a86526bcb3cff70"); // block 6132000
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -176,6 +176,7 @@ public:
                 {4908715, uint256S("0x6f8e37e21aa2fba3f8e2d6825cb825ca290e9367ed08b8c30943bc16efcba119")}, // hardfork
                 {5805000, uint256S("0xd46da886008c871fa10f6a793b9c62df949a915cecf01e34b3d6467e59e37459")}, // SegWit activated
                 {5930110, uint256S("0x544cc4c650dc758ce20626101533f0476f3f987add3aae0d68e791e01bad013f")}, // OP_RETURN staking
+                {6132000, uint256S("0xee039f515464a3bc12fc539a2591a72dbb48807656fdb4a53a86526bcb3cff70")}, // Protocol V3.2
             }
         };
 
@@ -184,10 +185,10 @@ public:
         };
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 40500 312d3921b8527d96c1f8f7b241e17bde843f01dc5012c71ff97a60d9a51ba945
-            .nTime    = 1795267072,
-            .nTxCount = 19762591,
-            .dTxRate  = 0.4089388552623847,
+            // Data from RPC: getchaintxstats 40500 ee039f515464a3bc12fc539a2591a72dbb48807656fdb4a53a86526bcb3cff70
+            .nTime    = 1796105184,
+            .nTxCount = 20149697,
+            .dTxRate  = 0.4286745917528195,
         };
 
         // A vector of p2sh addresses
@@ -239,8 +240,8 @@ public:
         consensus.nStakeTimestampMask = 0xf;
         consensus.nCoinbaseMaturity = 10;
 
-        consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000008da52e1d2219de5a78"); // block 2865000
-        consensus.defaultAssumeValid = uint256S("0xdb325f728786683ce330b11ba7bc0a9627fb94ba5a460ec76a09b54720f17486"); // block 2865000
+        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000a0419a47152bdc7c05"); // block 3056000
+        consensus.defaultAssumeValid = uint256S("0x20e22e38f1b1190d0b638b14349b12fb0ce7d7cb4f0b9c88ab4799247a124d2d"); // block 3056000
 
         pchMessageStart[0] = 0xcd;
         pchMessageStart[1] = 0xf2;
@@ -284,6 +285,7 @@ public:
                 {1415393, uint256S("0x5d5c42500cc6057533e249ba9eeb9b5e998aff30468c904bc267ec9bccbc8b39")}, // start devfund
                 {2070000, uint256S("0xf8e2c3919353487f73cd957f29654dc00a3b0c99a9fbf38a3514cdead626f0ec")}, // segwit activated
                 {2865000, uint256S("0xdb325f728786683ce330b11ba7bc0a9627fb94ba5a460ec76a09b54720f17486")}, // taproot activated
+                {3056000, uint256S("0x20e22e38f1b1190d0b638b14349b12fb0ce7d7cb4f0b9c88ab4799247a124d2d")}, // Protocol V3.2
             }
         };
 
@@ -292,10 +294,10 @@ public:
         };
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 40500 ade1c1bd7d6b75cd95b5ec841ffaff24f79ab71c084a3fe8374c2680c72f6b4e
-            .nTime    = 1734469040,
-            .nTxCount = 4298002,
-            .dTxRate  = 0.02974604428985235,
+            // Data from RPC: getchaintxstats 40500 20e22e38f1b1190d0b638b14349b12fb0ce7d7cb4f0b9c88ab4799247a124d2d
+            .nTime    = 1796064528,
+            .nTxCount = 6308973,
+            .dTxRate  = 0.02976899217969071,
         };
 
         // A vector of p2sh addresses
