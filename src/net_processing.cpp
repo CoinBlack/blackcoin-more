@@ -1650,11 +1650,11 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
     {
         LOCK(cs_main);
 
-        // Check that the coinstake transaction exists when the header claims PoS
-        if ((pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) && !pblock->IsProofOfStake())
-        {
-            if (peer) Misbehaving(*peer, 100, "Coinstake transaction does not exist");
-            return error("%s: coinstake transaction does not exist", __func__);
+        // Check that header nFlags matches the block's PoS/PoW transaction structure
+        const bool header_claims_pos = (pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) != 0;
+        if (header_claims_pos != pblock->IsProofOfStake()) {
+            if (peer) Misbehaving(*peer, 100, "Block nFlags mismatch with PoS/PoW transaction structure");
+            return error("%s: block nFlags PoS marker mismatch", __func__);
         }
     }
 
