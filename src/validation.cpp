@@ -917,7 +917,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     // Blackcoin: Minimum fee check
-    if (Params().GetConsensus().IsProtocolV3_1(nTimeTx) && ws.m_base_fees < GetMinFee(tx, nTimeTx))
+    const int64_t nFeeRuleTime = Params().GetConsensus().IsProtocolV3_2(nMempoolBlockTime) ? nMempoolBlockTime : nTimeTx;
+    if (Params().GetConsensus().IsProtocolV3_1(nFeeRuleTime) && ws.m_base_fees < GetMinFee(tx, nFeeRuleTime))
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-fee-not-enough");
 
     if (m_pool.m_opts.require_standard && !AreInputsStandard(tx, m_view)) {
