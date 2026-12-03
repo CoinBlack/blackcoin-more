@@ -100,7 +100,8 @@ bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t heig
     if (fNegative || fOverflow || new_target == 0) return false;
 
     const arith_uint256 pos_limit = UintToArith256(params.posLimit);
-    const arith_uint256 pos_limit_v2 = UintToArith256(params.posLimitV2);
+    arith_uint256 pos_limit_v2 = UintToArith256(params.posLimitV2);
+    pos_limit_v2.SetCompact(pos_limit_v2.GetCompact());
     if (new_target > pos_limit) return false;
 
     // Bound single-block difficulty increases during PRESYNC (blocks forged jumps like 0x03000001):
