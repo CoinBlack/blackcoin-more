@@ -549,9 +549,12 @@ public:
 
         // Compute the number of the received headers
         size_t nHeaders = 0;
-        for(auto point : points)
+        size_t maxCount = 0;
+        for (const auto& point : points)
         {
-            nHeaders += point.second;
+            const size_t count = static_cast<size_t>(point.second);
+            nHeaders += count;
+            maxCount = std::max(maxCount, count);
         }
 
         // Compute the average value per height
@@ -561,6 +564,7 @@ public:
         // The actual disconnect happens later via MaybeDiscourageAndDisconnect.
         bool banNode = (nAvgValue >= 1.5 * maxAvg && size >= maxAvg) ||
                        (nAvgValue >= maxAvg && nHeaders >= maxSize) ||
+                       (maxCount >= maxAvg * 2) ||
                        (nHeaders >= maxSize * 4.1);
         if(banNode)
         {
@@ -2207,10 +2211,12 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
     case BlockValidationResult::BLOCK_MISSING_PREV:
         if (peer) Misbehaving(*peer, message);
         return;
+    case BlockValidationResult::BLOCK_HEADER_SYNC:
+        if (peer) Misbehaving(*peer, message);
+        return;
     case BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE:
     case BlockValidationResult::BLOCK_TIME_FUTURE:
     case BlockValidationResult::BLOCK_HEADER_REJECT:
-    case BlockValidationResult::BLOCK_HEADER_SYNC:
         break;
     }
     if (message != "") {
