@@ -6038,23 +6038,19 @@ void PeerManagerImpl::MaybeSendFeefilter(CNode& pto, Peer& peer, std::chrono::mi
     // transactions to us, regardless of feefilter state.
     if (pto.IsBlockOnlyConn()) return;
 
-    CAmount currentFilter = CFeeRate(TX_FEE_PER_KB).GetFeePerK();
+    // Blackcoin: fixed fee = min relay fee, no dynamic estimation needed
+    CAmount currentFilter = m_mempool.m_opts.min_relay_feerate.GetFeePerK();
 
     if (m_chainman.IsInitialBlockDownload()) {
         // Received tx-inv messages are discarded when the active
         // chainstate is in IBD, so tell the peer to not send them.
         currentFilter = MAX_MONEY;
-    } else {
-        static const CAmount MAX_FILTER{m_fee_filter_rounder.round(MAX_MONEY)};
-        if (peer.m_fee_filter_sent == MAX_FILTER) {
-            // Send the current filter if we sent MAX_FILTER previously
-            // and made it out of IBD.
-            peer.m_next_send_feefilter = 0us;
-        }
+    } else if (peer.m_fee_filter_sent == MAX_MONEY) {
+        // Send the normal fixed filter immediately after exiting IBD.
+        peer.m_next_send_feefilter = 0us;
     }
     if (current_time > peer.m_next_send_feefilter) {
-        // Blackcoin: fixed fee = min relay fee, no dynamic estimation needed
-        CAmount filterToSend = m_mempool.m_opts.min_relay_feerate.GetFeePerK();
+        CAmount filterToSend = currentFilter;
         if (filterToSend != peer.m_fee_filter_sent) {
             MakeAndPushMessage(pto, NetMsgType::FEEFILTER, filterToSend);
             peer.m_fee_filter_sent = filterToSend;
