@@ -3873,14 +3873,17 @@ std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock&
 
 bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams)
 {
-    // Blackcoin ToDo: enable the check for PoW headers
-    /*
-    return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return CheckProofOfWork(header.GetHash(), header.nBits, consensusParams);});
-    */
-    return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return true; });
-
+    const arith_uint256 bnMaxPosTarget = std::max(UintToArith256(consensusParams.posLimit), UintToArith256(consensusParams.powLimit));
+    return std::all_of(headers.cbegin(), headers.cend(), [&](const auto& header) {
+        if (header.nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) {
+            bool fNegative{false};
+            bool fOverflow{false};
+            arith_uint256 bnTarget;
+            bnTarget.SetCompact(header.nBits, &fNegative, &fOverflow);
+            return !fNegative && !fOverflow && bnTarget != 0 && bnTarget <= bnMaxPosTarget;
+        }
+        return CheckProofOfWork(header.GetPoWHash(), header.nBits, consensusParams);
+    });
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)
