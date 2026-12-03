@@ -4114,6 +4114,17 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             return true;
         }
 
+        // Reject forks prior to a known checkpoint before the rolling timestamp check
+        if (m_options.checkpoints_enabled) {
+            if (auto mi_prev{m_blockman.m_block_index.find(block.hashPrevBlock)}; mi_prev != m_blockman.m_block_index.end()) {
+                const CBlockIndex* pcheckpoint = m_blockman.GetLastCheckpoint(GetParams().Checkpoints());
+                if (pcheckpoint && mi_prev->second.nHeight + 1 < pcheckpoint->nHeight) {
+                    LogPrintf("ERROR: %s: forked chain older than last checkpoint (height %d)\n", __func__, mi_prev->second.nHeight + 1);
+                    return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "bad-fork-prior-to-checkpoint");
+                }
+            }
+        }
+
         // Qtum
         // Check for the checkpoint
         if (chainstate.m_chain.Tip() && block.hashPrevBlock != chainstate.m_chain.Tip()->GetBlockHash())
