@@ -1878,20 +1878,6 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
     {
         LOCK(cs_main);
 
-        // Check for the checkpoint
-        CBlockIndex* tip = m_chainman.ActiveChain().Tip();
-        if (tip && pblock->hashPrevBlock != tip->GetBlockHash())
-        {
-            // Extra checks to prevent "fill up memory by spamming with bogus blocks"
-            const CBlockIndex* pcheckpoint = m_chainman.m_blockman.AutoSelectSyncCheckpoint(tip);
-            int64_t deltaTime = pblock->GetBlockTime() - pcheckpoint->nTime;
-            if (deltaTime < 0) {
-                if (peer) Misbehaving(*peer, "Block with timestamp before last checkpoint");
-                LogError("%s: block with timestamp before last checkpoint\n", __func__);
-                return false;
-            }
-        }
-
         // Check if block signature is canonical
         if (!CheckCanonicalBlockSignature(pblock)) {
             if (peer) Misbehaving(*peer, "Bad block signature encoding");
