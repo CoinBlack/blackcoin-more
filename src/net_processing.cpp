@@ -529,9 +529,12 @@ public:
 
         // Compute the number of the received headers
         size_t nHeaders = 0;
-        for(auto point : points)
+        size_t maxCount = 0;
+        for (const auto& point : points)
         {
-            nHeaders += point.second;
+            const size_t count = static_cast<size_t>(point.second);
+            nHeaders += count;
+            maxCount = std::max(maxCount, count);
         }
 
         // Compute the average value per height
@@ -540,6 +543,7 @@ public:
         // Ban the node if try to spam
         bool banNode = (nAvgValue >= 1.5 * maxAvg && size >= maxAvg) ||
                        (nAvgValue >= maxAvg && nHeaders >= maxSize) ||
+                       (maxCount >= maxAvg * 2) ||
                        (nHeaders >= maxSize * 4.1);
         if(banNode)
         {
