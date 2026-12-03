@@ -4207,6 +4207,10 @@ bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consens
     const arith_uint256 bnMaxPosTarget = std::max(UintToArith256(consensusParams.posLimit), UintToArith256(consensusParams.powLimit));
     return std::all_of(headers.cbegin(), headers.cend(), [&](const auto& header) {
         if (header.nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) {
+            if (consensusParams.IsProtocolV2(header.GetBlockTime()) &&
+                (header.GetBlockTime() & consensusParams.nStakeTimestampMask) != 0) {
+                return false;
+            }
             bool fNegative{false};
             bool fOverflow{false};
             arith_uint256 bnTarget;
