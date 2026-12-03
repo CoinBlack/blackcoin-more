@@ -4454,19 +4454,29 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             if (ppindex)
                 *ppindex = pindex;
             if (pindex->nStatus & BLOCK_FAILED_MASK) {
+                if (m_options.checkpoints_enabled) {
+                    const CBlockIndex* pcheckpoint = m_blockman.GetLastCheckpoint(GetParams().Checkpoints());
+                    if (pcheckpoint && pindex->nHeight <= pcheckpoint->nHeight) {
+                        const char* reason = pindex->nHeight == pcheckpoint->nHeight ? "bad-fork-hardened-checkpoint" : "bad-fork-prior-to-checkpoint";
+                        LogPrintf("ERROR: %s: forked chain older than last checkpoint (height %d)\n", __func__, pindex->nHeight);
+                        return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, reason);
+                    }
+                }
                 LogPrint(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
                 return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
             }
             return true;
         }
 
-        // Reject forks prior to a known checkpoint before the rolling timestamp check
+        // Reject forks prior to (or conflicting with) a known checkpoint before the rolling timestamp check
         if (m_options.checkpoints_enabled) {
             if (auto mi_prev{m_blockman.m_block_index.find(block.hashPrevBlock)}; mi_prev != m_blockman.m_block_index.end()) {
                 const CBlockIndex* pcheckpoint = m_blockman.GetLastCheckpoint(GetParams().Checkpoints());
-                if (pcheckpoint && mi_prev->second.nHeight + 1 < pcheckpoint->nHeight) {
-                    LogPrintf("ERROR: %s: forked chain older than last checkpoint (height %d)\n", __func__, mi_prev->second.nHeight + 1);
-                    return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "bad-fork-prior-to-checkpoint");
+                const int nHeight = mi_prev->second.nHeight + 1;
+                if (pcheckpoint && nHeight <= pcheckpoint->nHeight) {
+                    const char* reason = nHeight == pcheckpoint->nHeight ? "bad-fork-hardened-checkpoint" : "bad-fork-prior-to-checkpoint";
+                    LogPrintf("ERROR: %s: forked chain older than last checkpoint (height %d)\n", __func__, nHeight);
+                    return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, reason);
                 }
             }
         }
