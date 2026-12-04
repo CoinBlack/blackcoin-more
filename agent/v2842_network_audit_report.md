@@ -23,7 +23,7 @@
 |---|---|---|---|---|
 | **NET-9** | **HIGH** | **Open** | [`src/net_processing.cpp#L4522-L4548`](../src/net_processing.cpp#L4522-L4548), [`src/net_processing.cpp#L3330-L3351`](../src/net_processing.cpp#L3330-L3351) | Unbounded `INV`-triggered parallel `HeadersSyncState` + stale `REDOWNLOAD` through Scrypt V1 headers (`0..319,000`) starves `[msghand]` and collapses live IBD ~3,000× (`1,280 blk/s` → `0.4–0.8 blk/s`) |
 | **MEM-1** | **MEDIUM** | **Open** | [`src/node/blockstorage.cpp#L81-L92`](../src/node/blockstorage.cpp#L81-L92) | Unchunked single-shot `BlockTreeDB::WriteBatchSync()` dumps all 6.135M headers in one ~860 MB batch (`22s`), causing a `~1.8 GiB` IBD RAM/Swap spike pinned in glibc arenas until restart |
-| **NET-4** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L946`](../src/net_processing.cpp#L946) | `m_service_headers` (`CNodeHeaders`) is never evicted on normal disconnect — unbounded memory growth (6,300+ connections observed in 10h) |
+| **NET-4** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L951`](../src/net_processing.cpp#L951), [`src/net_processing.cpp#L581-L596`](../src/net_processing.cpp#L581-L596) | `m_service_headers` (`CNodeHeaders`) has no size cap/TTL (unbounded growth); `addPoint()` resets lowest height on replay; `26.2` still keys by `pfrom.GetAddrLocal()` (shared bucket bug) |
 | **NET-6** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L141-L143`](../src/net_processing.cpp#L141-L143) | `BLOCK_DOWNLOAD_TIMEOUT_BASE = 1` × `64s` = `64s` (10× tighter than Bitcoin Core's `600s`) |
 | **NET-8** | **LOW** | **Open** | [`src/net_processing.h#L168-L170`](../src/net_processing.h#L168-L170) | Dead free-function declaration `ProcessNetBlock(...)` with no definition |
 | **NET-5** | **MEDIUM** | **Fixed (`d11c18bc68`)** | [`src/net_processing.cpp#L6041-L6056`](../src/net_processing.cpp#L6041-L6056) | `MaybeSendFeefilter` now honors `MAX_MONEY` during IBD and switches to fixed `min_relay_feerate` on exit |
@@ -58,13 +58,63 @@
   * With 41 stuck peers in `PRESYNC`/`REDOWNLOAD` (13 simultaneously below height `320,000`), live IBD throughput collapsed to **`0.4–0.8 blk/s`** (`+9` blocks in `10.6s`, honest peer `pingwait = 33–160s`, `472 KB/s` wasted header traffic).
   * Immediately upon disconnecting those 41 stuck peers, IBD jumped **~3,000×** to **`1,280.3 blk/s`** (`+6,425` blocks in `5.0s`), `pingwait` dropped to **`0.0s`**, and the remaining **3.18M blocks** completed in **37 minutes (`~1,430 blk/s`)**.
   * Meanwhile, forked peers connecting *after* headers sync completed were rejected and disconnected in a single round-trip by `NET-7`.
+* **Cross-check (`bitcoin-core-284` vs `qtum` vs `blackcoin-more-284` / `26.2`):**
+  * `ProcessMessage(INV)` fallback, `ProcessHeadersMessage` ordering (`IsContinuationOfLowWorkHeadersSync` before `IsAncestorOfBestHeaderOrTip`), and `ThreadMessageHandler()` 1-message-per-peer round-robin are **identical** across `bitcoin-core-284`, `qtum` (`time/core28`), `blackcoin-more-284`, and `blackcoin-more-262`.
+  * Neither Bitcoin Core nor Qtum hits this bottleneck because both use pure SHA256d (~0.2 µs) for `CBlockHeader::GetHash()`, whereas Blackcoin executes `scrypt_1024_1_1_256()` (~117 µs, ~600× slower) across all `319,000` Protocol V1 (`nVersion <= 6`) blocks.
+  * *(Note: Qtum's `CheckPoSHeadersAreContinuous()` enforces strict `nTime > nTimePrev`, which must **not** be copied onto Blackcoin's V1 history because historical V1 blocks have non-monotonic timestamps such as `318999 (1407053678) > 319000 (1407053625)`.)*
 * **Recommended 2-part fix (verified against `p2p_initial_headers_sync.py`, `p2p_headers_sync_with_minchainwork.py`, `p2p_dos_header_tree.py`, and lock ordering):**
-  1. **`ProcessMessage(INV)`:** Gate the `!state.fSyncStarted` fallback on `(state.fPreferredDownload || m_num_preferred_download_peers == 0)` — matching `SendMessages()` policy, adding zero new locks, preserving `p2p_initial_headers_sync.py` (`m_num_preferred_download_peers == 0`), and preventing inbound peers from stalling or exhausting outbound failover.
-  2. **`ProcessHeadersMessage()`:** After `CheckHeadersPoW()`, if `peer.m_headers_sync` is active:
-     * Call `GetAntiDoSWorkThreshold()` *outside* `cs_main` and `peer.m_headers_sync_mutex` (avoiding lock nesting).
-     * Under `cs_main`: check `m_best_header && m_best_header->nChainWork >= min_work`, look up `last_known = LookupBlockIndex(headers.back().GetHash())`, and check `last_known != m_best_header && IsAncestorOfBestHeaderOrTip(last_known)`.
-     * If true: call `UpdateBlockAvailability(pfrom.GetId(), last_known->GetBlockHash())`, build `locator = GetLocator(m_best_header->pprev ? m_best_header->pprev : m_best_header)` (so honest peers at the exact tip still return 1 header to update `synced_headers`), release `cs_main`, then reset `peer.m_headers_sync` + erase `pfrom.GetId()` from `m_headers_presync_stats`, clear `peer.m_last_getheaders_timestamp`, call `MaybeSendGetHeaders(pfrom, locator, peer)`, and `return`.
-     * Forked headers have `last_known == nullptr` so all low-work anti-DoS tests and deep-reorg paths remain untouched.
+  1. **`ProcessMessage(INV)`** (`28.4`: [`src/net_processing.cpp#L4533-L4547`](../src/net_processing.cpp#L4533-L4547), `26.2`: `src/net_processing.cpp#L4143-L4157`) — gate the `!state.fSyncStarted` fallback on `(state.fPreferredDownload || m_num_preferred_download_peers == 0)`, matching `SendMessages()` policy with zero new locks and keeping `p2p_initial_headers_sync.py` passing (`m_num_preferred_download_peers == 0`):
+     ```diff
+                  CNodeState& state{*Assert(State(pfrom.GetId()))};
+     -            if (state.fSyncStarted || (!peer->m_inv_triggered_getheaders_before_sync && *best_block != m_last_block_inv_triggering_headers_sync)) {
+     +            if (state.fSyncStarted || ((state.fPreferredDownload || m_num_preferred_download_peers == 0) && !peer->m_inv_triggered_getheaders_before_sync && *best_block != m_last_block_inv_triggering_headers_sync)) {
+                      if (MaybeSendGetHeaders(pfrom, GetLocator(m_chainman.m_best_header), *peer)) {
+     ```
+  2. **`ProcessHeadersMessage()`** (`28.4`: [`src/net_processing.cpp#L3329-L3351`](../src/net_processing.cpp#L3329-L3351), `26.2`: `src/net_processing.cpp#L3106-L3128`) — keep `cs_main` and `peer.m_headers_sync_mutex` strictly disjoint, call `GetAntiDoSWorkThreshold()` outside `cs_main`, request from `m_best_header->pprev` so honest tip peers still return 1 header to update `synced_headers`, and leave forked headers (`last_known == nullptr`) untouched for anti-DoS tests and deep reorgs:
+     ```diff
+          bool already_validated_work = false;
+
+     +    // If another peer has already synced m_best_header past our anti-DoS
+     +    // work threshold and this batch is already on our best header chain,
+     +    // abort the stale HeadersSyncState and fast-forward straight to tip
+     +    // instead of re-downloading millions of already-known headers.
+     +    if (WITH_LOCK(peer.m_headers_sync_mutex, return peer.m_headers_sync != nullptr)) {
+     +        const arith_uint256 min_work = GetAntiDoSWorkThreshold();
+     +        std::optional<CBlockLocator> fast_forward_locator;
+     +        int known_height{0};
+     +        int target_height{0};
+     +        {
+     +            LOCK(cs_main);
+     +            if (m_chainman.m_best_header != nullptr && m_chainman.m_best_header->nChainWork >= min_work) {
+     +                const CBlockIndex* last_known = m_chainman.m_blockman.LookupBlockIndex(headers.back().GetHash());
+     +                if (last_known != nullptr && last_known != m_chainman.m_best_header && IsAncestorOfBestHeaderOrTip(last_known)) {
+     +                    UpdateBlockAvailability(pfrom.GetId(), last_known->GetBlockHash());
+     +                    const CBlockIndex* pindexStart = m_chainman.m_best_header->pprev ? m_chainman.m_best_header->pprev : m_chainman.m_best_header;
+     +                    fast_forward_locator = GetLocator(pindexStart);
+     +                    known_height = last_known->nHeight;
+     +                    target_height = pindexStart->nHeight;
+     +                }
+     +            }
+     +        }
+     +        if (fast_forward_locator) {
+     +            {
+     +                LOCK(peer.m_headers_sync_mutex);
+     +                peer.m_headers_sync.reset(nullptr);
+     +                LOCK(m_headers_presync_mutex);
+     +                m_headers_presync_stats.erase(pfrom.GetId());
+     +            }
+     +            peer.m_last_getheaders_timestamp = {};
+     +            if (MaybeSendGetHeaders(pfrom, *fast_forward_locator, peer)) {
+     +                LogPrint(BCLog::NET, "Initial headers sync superseded for peer=%d (height=%d); requesting headers from %d\n",
+     +                        pfrom.GetId(), known_height, target_height);
+     +            }
+     +            return;
+     +        }
+     +    }
+     +
+          // If we're in the middle of headers sync, let it do its magic.
+          bool have_headers_sync = false;
+     ```
 
 ---
 
@@ -110,15 +160,23 @@
 
 ---
 
-### NET-4 [MEDIUM]: Unbounded memory growth in `m_service_headers` (`HeaderSpamFilter`)
+### NET-4 [MEDIUM — Open]: `m_service_headers` (`HeaderSpamFilter`) unbounded growth, `addPoint()` replay reset, and `26.2` `GetAddrLocal()` key bug
 
 * **Locations:**
-  * Map definition: [`src/net_processing.cpp#L946`](../src/net_processing.cpp#L946)
-  * Insertion: [`src/net_processing.cpp#L1410-L1415`](../src/net_processing.cpp#L1410-L1415)
-  * Only cleanup site: [`src/net_processing.cpp#L5618-L5622`](../src/net_processing.cpp#L5618-L5622) (`MaybeDiscourageAndDisconnect`)
-* **Root cause:** Every unique IP that sends headers allocates a `CNodeHeaders` entry holding up to `2,000` `std::map<int, int>` nodes (~96 KB per IP). `CleanAddressHeaders()` is **only** called when a peer is discouraged/banned — never on normal disconnect (`FinalizeNode`) or periodic pruning.
-* **Impact:** Live mainnet testing observed **6,318 peer connections in ~10 hours**; on long-running public nodes (or under IP-rotation header spam), `m_service_headers` grows without bound.
-* **Recommended fix:** Evict entries in `FinalizeNode` (or after an inactivity timeout) and enforce a hard cap on `m_service_headers.size()`.
+  * `28.4`: `CNodeHeaders` [`src/net_processing.cpp#L511-L602`](../src/net_processing.cpp#L511-L602), map [`src/net_processing.cpp#L951`](../src/net_processing.cpp#L951), helpers [`src/net_processing.cpp#L1416-L1435`](../src/net_processing.cpp#L1416-L1435), lookup [`src/net_processing.cpp#L1846`](../src/net_processing.cpp#L1846) (`pfrom.addr`), cleanup [`src/net_processing.cpp#L5630`](../src/net_processing.cpp#L5630) (`MaybeDiscourageAndDisconnect`)
+  * `26.2`: `CNodeHeaders` `src/net_processing.cpp#L491-L574`, map `src/net_processing.cpp#L850`, helpers `src/net_processing.cpp#L1247-L1265`, lookup `src/net_processing.cpp#L1642` (`pfrom.GetAddrLocal()`), cleanup `src/net_processing.cpp#L5229`
+* **Cross-check (`bitcoin-core-284` vs `qtum` vs `blackcoin-more-284` / `26.2`):**
+  * Does not exist in `bitcoin-core-284` (ported from Qtum).
+  * `qtum` (`time/core28`) has the same unbounded `m_service_headers`, the same `addPoint()` eviction order bug, and still uses `pfrom.GetAddrLocal()` (`L1839`).
+  * `blackcoin-more-284` already fixed `pfrom.GetAddrLocal()` → `pfrom.addr` (`L1846`) and raised `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE` to `2000`, whereas `blackcoin-more-262` still has `pfrom.GetAddrLocal()` (`L1642`) and `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE = 500`.
+* **Root causes (3 distinct issues):**
+  1. **Unbounded `m_service_headers` growth (`28.4`, `26.2`, `qtum`):** Every unique IP that sends a post-IBD header inserts a `CNodeHeaders` entry (up to `2,000` `std::map<int, int>` nodes ≈ `~96 KB` per IP in `28.4`). `CleanAddressHeaders()` is only called in `MaybeDiscourageAndDisconnect()` (and performs a linear `O(N)` scan under `cs_main`), with no size cap or idle TTL. Live mainnet testing observed **6,318 peer connections in ~10 hours**.
+  2. **CRITICAL `26.2`-only bug (`pfrom.GetAddrLocal()` at `26.2:L1642`):** `GetAddrLocal()` returns our own local IP rather than the remote peer's IP (`pfrom.addr`), so **all peers share a single `CNodeHeaders` bucket** (20 honest peers announcing the same block height hit `maxCount >= maxAvg * 2` and ban the 20th honest peer) and `CleanAddressHeaders(pnode.addr)` never matches anything.
+  3. **`CNodeHeaders::addPoint()` lowest-height replay bypass (`28.4:L584-L595`, `26.2:L562-L573`):** `addPoint(height)` calls `points.erase(points.begin())` when `points.size() == maxSize` *before* `points.find(height)`. When full, replaying the lowest retained height deletes its own counter and resets it to `1` every time instead of incrementing it.
+* **Recommended fix:**
+  1. **Bound `m_service_headers` with an idle TTL + hard cap (do *not* blindly erase on normal disconnect in `FinalizeNode()`, or a spammer can reset their counter by disconnecting/reconnecting):** track `last_updated` per `CNodeHeaders` entry, prune idle entries (e.g. `> 1h`) and evict the oldest entry when `m_service_headers.size() >= 1024` inside `ServiceHeaders()`.
+  2. **In `26.2` (`L1642`):** fix `ServiceHeaders(pfrom.GetAddrLocal())` → `ServiceHeaders(pfrom.addr)` (and optionally align `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE` with `28.4`'s `2000`).
+  3. **In `CNodeHeaders::addPoint()` (`28.4` & `26.2`):** check `points.find(height)` first; if found, increment and return; only evict `points.begin()` when inserting a new distinct height with `points.size() >= maxSize`.
 
 ---
 
