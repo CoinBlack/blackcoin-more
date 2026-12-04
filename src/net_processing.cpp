@@ -557,28 +557,33 @@ public:
         return ret;
     }
 
+    void Touch(std::chrono::seconds now) { last_updated = now; }
+    std::chrono::seconds LastUpdated() const { return last_updated; }
+
 private:
     void addPoint(int height)
     {
-        // Erace the last element in the list
-        if(points.size() == maxSize)
-        {
+        // Increment existing height in place first so replaying the lowest
+        // retained height cannot evict and reset its counter when full.
+        auto mi = points.find(height);
+        if (mi != points.end()) {
+            ++mi->second;
+            return;
+        }
+
+        // Evict the lowest retained height before inserting a new distinct height.
+        if (points.size() >= maxSize && !points.empty()) {
             points.erase(points.begin());
         }
 
-        // Add the point to the list
-        int occurrence = 0;
-        auto mi = points.find(height);
-        if (mi != points.end())
-            occurrence = (*mi).second;
-        occurrence++;
-        points[height] = occurrence;
+        points.emplace(height, 1);
     }
 
 private:
     std::map<int,int> points;
     size_t maxSize;
     size_t maxAvg;
+    std::chrono::seconds last_updated{0s};
 };
 
 class PeerManagerImpl final : public PeerManager
@@ -1246,11 +1251,47 @@ static bool CanServeWitnesses(const Peer& peer)
     return peer.m_their_services & NODE_WITNESS;
 }
 
+/** Maximum number of distinct peer addresses tracked by HeaderSpamFilter. */
+static constexpr size_t MAX_SERVICE_HEADERS_ENTRIES = 1024;
+/** Idle duration after which a HeaderSpamFilter entry may be pruned when full. */
+static constexpr std::chrono::seconds SERVICE_HEADERS_TTL = 1h;
+
 CNodeHeaders& PeerManagerImpl::ServiceHeaders(const CService& address) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
     unsigned short port =
             gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) ? 0 : address.GetPort();
     CService addr(address, port);
-    return m_service_headers[addr];
+    const auto now = GetTime<std::chrono::seconds>();
+
+    auto it = m_service_headers.find(addr);
+    if (it != m_service_headers.end()) {
+        it->second.Touch(now);
+        return it->second;
+    }
+
+    // Bound memory growth without clearing counters on normal disconnect
+    // (which would let a peer reset spam counts by reconnecting): prune
+    // entries idle beyond SERVICE_HEADERS_TTL, and evict the oldest entry
+    // if still at capacity.
+    if (m_service_headers.size() >= MAX_SERVICE_HEADERS_ENTRIES) {
+        auto oldest = m_service_headers.end();
+        for (auto iter = m_service_headers.begin(); iter != m_service_headers.end(); ) {
+            if (now - iter->second.LastUpdated() > SERVICE_HEADERS_TTL) {
+                iter = m_service_headers.erase(iter);
+            } else {
+                if (oldest == m_service_headers.end() || iter->second.LastUpdated() < oldest->second.LastUpdated()) {
+                    oldest = iter;
+                }
+                ++iter;
+            }
+        }
+        if (m_service_headers.size() >= MAX_SERVICE_HEADERS_ENTRIES && oldest != m_service_headers.end()) {
+            m_service_headers.erase(oldest);
+        }
+    }
+
+    auto& entry = m_service_headers[addr];
+    entry.Touch(now);
+    return entry;
 }
 
 void PeerManagerImpl::CleanAddressHeaders(const CAddress& addr) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
@@ -1641,7 +1682,8 @@ bool PeerManagerImpl::ProcessNetBlockHeaders(CNode& pfrom, const std::vector<CBl
         if (!m_chainman.IsInitialBlockDownload() || (gArgs.GetBoolArg("-headerspamfilterduringibd", DEFAULT_HEADER_SPAM_FILTER_DURING_IBD) && m_chainman.IsInitialBlockDownload()))
         {
             LOCK(cs_main);
-            CNodeHeaders& headers = ServiceHeaders(pfrom.GetAddrLocal());
+            // Key header spam tracking by the remote peer address, not our local address.
+            CNodeHeaders& headers = ServiceHeaders(pfrom.addr);
             const CBlockIndex *pindexLast = ppindex == nullptr ? nullptr : *ppindex;
             headers.addHeaders(pindexFirst, pindexLast);
             return headers.updateState(state, ret);
