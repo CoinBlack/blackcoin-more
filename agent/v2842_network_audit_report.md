@@ -1,12 +1,12 @@
 # Blackcoin More v28.4.2 — Networking Deep-Dive Audit Report
 
-**Scope:** Diff-driven P2P, networking, and live mainnet IBD audit of `blackcoin-more-284` (`v28.x-dev`, HEAD `4323b9009e`) compared against upstream `bitcoin-core-284` (`v28.4.0`) and `blackcoin-more-262` (`master_bdev`, HEAD `c64ecff130`), validated end-to-end against fresh full mainnet IBDs through heights `6,135,872` and `6,136,397`.
+**Scope:** Diff-driven P2P, networking, and live mainnet IBD audit of `blackcoin-more-284` (`v28.x-dev`, HEAD `d2929f991e`) compared against upstream `bitcoin-core-284` (`v28.4.0`) and `blackcoin-more-262` (`master_bdev`, HEAD `d2a09a422a`), validated end-to-end against fresh full mainnet IBDs through heights `6,135,872` and `6,136,397`.
 
 ## Diff Surface Area (`bitcoin-core-284` → `blackcoin-more-284`)
 
 | File | Changed Lines | Notes |
 |---|---:|---|
-| `src/net_processing.cpp` | 366 | Header spam filter, `ProcessNetBlock`, PoS `SER_POSMARKER`, `-blockunknownservices`, fixed feefilter, `NET-9` `INV` + presync fast-forward, PoS timeouts |
+| `src/net_processing.cpp` | 413 | Header spam filter (bounded + replay fix), `ProcessNetBlock`, PoS `SER_POSMARKER`, `-blockunknownservices`, fixed feefilter, `NET-9` `INV` + presync fast-forward, PoS timeouts |
 | `src/netgroup.cpp` | 40 | `g_relax_network_mask` dev toggle |
 | `src/blockencodings.cpp` / `.h` | 40 | PoS compact blocks (`vchBlockSig`, coinstake prefill) |
 | `src/net_processing.h` | 20 | Header spam filter defaults, `block_unknown_services` |
@@ -22,9 +22,9 @@
 | ID | Severity | Status | File | Summary |
 |---|---|---|---|---|
 | **NET-9** | **HIGH** | **Fixed (`559b6217e5` / `63cbc72762`)** | [`src/net_processing.cpp#L4571-L4585`](../src/net_processing.cpp#L4571-L4585), [`src/net_processing.cpp#L3333-L3365`](../src/net_processing.cpp#L3333-L3365) | `INV` header-sync fallback now gated on preferred-download peers (unless `m_num_preferred_download_peers == 0`), stale `HeadersSyncState` fast-forwards from `m_best_header->pprev` once `m_best_header` meets `min_work`, and `28.4` restores `CHAIN_SYNC_TIMEOUT{20min}` |
-| **MEM-1** | **MEDIUM** | **Open** | [`src/node/blockstorage.cpp#L81-L92`](../src/node/blockstorage.cpp#L81-L92) | Unchunked single-shot `BlockTreeDB::WriteBatchSync()` dumps all 6.135M headers in one ~860 MB batch (`22s`), causing a `~1.8 GiB` IBD RAM/Swap spike pinned in glibc arenas until restart |
-| **NET-4** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L951`](../src/net_processing.cpp#L951), [`src/net_processing.cpp#L581-L596`](../src/net_processing.cpp#L581-L596) | `m_service_headers` (`CNodeHeaders`) has no size cap/TTL (unbounded growth); `addPoint()` resets lowest height on replay; `26.2` still keys by `pfrom.GetAddrLocal()` (shared bucket bug) |
-| **NET-6** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L141-L143`](../src/net_processing.cpp#L141-L143) | `BLOCK_DOWNLOAD_TIMEOUT_BASE = 1` × `64s` = `64s` (10× tighter than Bitcoin Core's `600s`) |
+| **MEM-1** | **INFO** | **Deferred (keep atomic)** | [`src/node/blockstorage.cpp#L81-L92`](../src/node/blockstorage.cpp#L81-L92) | One-time `~1.8 GiB` IBD spike from atomic `BlockTreeDB::WriteBatchSync()` (`22s`); drops to `1.83 GiB` (`Swap: 0`) on restart — kept atomic (matching Core/Qtum) to avoid mid-flush crash corruption |
+| **NET-4** | **MEDIUM** | **Fixed (`d2929f991e` / `d2a09a422a`)** | [`src/net_processing.cpp#L582-L609`](../src/net_processing.cpp#L582-L609), [`src/net_processing.cpp#L1422-L1464`](../src/net_processing.cpp#L1422-L1464) | Bounded `m_service_headers` at `1,024` entries (`1h` idle TTL + oldest eviction), fixed `addPoint()` lowest-height replay reset, and fixed `26.2` `ServiceHeaders(pfrom.addr)` key bug |
+| **NET-6** | **MEDIUM** | **Fixed (`14459f0340` / `e7f297cb6f`)** | [`src/net_processing.cpp#L140-L145`](../src/net_processing.cpp#L140-L145) | Scaled `BLOCK_DOWNLOAD_TIMEOUT_BASE` (`1` → `4`, `256s`) and `BLOCK_DOWNLOAD_TIMEOUT_PER_PEER` (`0.5` → `2`, `+128s`/peer) for 64s block spacing in both `28.4` and `26.2` |
 | **NET-8** | **LOW** | **Fixed (`4323b9009e` / `c64ecff130`)** | [`src/net_processing.h`](../src/net_processing.h) | Removed dead free-function declaration `ProcessNetBlock(...)` (pre-`PeerManagerImpl` Qtum remnant) in both `28.4` and `26.2` |
 | **NET-5** | **MEDIUM** | **Fixed (`d11c18bc68`)** | [`src/net_processing.cpp#L6075-L6110`](../src/net_processing.cpp#L6075-L6110) | `MaybeSendFeefilter` now honors `MAX_MONEY` during IBD and switches to fixed `min_relay_feerate` on exit |
 | **POS-2** | **MEDIUM** | **Fixed (`5f1b33d6cf` / `bcdaaadc80`)** | [`src/validation.cpp#L4205-L4222`](../src/validation.cpp#L4205-L4222), [`src/pow.cpp#L101-L132`](../src/pow.cpp#L101-L132) | `HasValidProofOfWork()` checks PoW (`GetPoWHash()`), PoS `nBits`, and post-V2 PoS timestamp mask; `PermittedDifficultyTransition()` bounds single-block PoS difficulty jumps with compact-rounded `posLimitV2` — verified end-to-end on full fresh mainnet IBD |
@@ -71,12 +71,12 @@
 
 ---
 
-### MEM-1 [MEDIUM — Open]: Unchunked `BlockTreeDB::WriteBatchSync()` causes ~1.8 GiB IBD RAM spike
+### MEM-1 [INFO — Deferred (keep atomic)]: Unchunked `BlockTreeDB::WriteBatchSync()` causes one-time ~1.8 GiB IBD RAM spike
 
 * **Locations:**
-  * `28.4`: [`src/node/blockstorage.cpp#L81-L92`](../src/node/blockstorage.cpp#L81-L92)
-  * `26.2`: `src/node/blockstorage.cpp#L75-L82`
-  * Contrast with already-chunked `16 MiB` coin writes: [`src/txdb.cpp#L128-L139`](../src/txdb.cpp#L128-L139)
+  * `28.4`: [`src/node/blockstorage.cpp#L81-L92`](../src/node/blockstorage.cpp#L81-L92) (`WriteBatchSync`), [`src/node/blockstorage.cpp#L353-L405`](../src/node/blockstorage.cpp#L353-L405) (`WriteBlockIndexDB` / `LoadBlockIndexDB`)
+  * `26.2`: `src/node/blockstorage.cpp#L71-L82`
+  * Contrast with `DB_HEAD_BLOCKS`-journaled `16 MiB` coin writes: [`src/txdb.cpp#L110-L148`](../src/txdb.cpp#L110-L148)
 * **Live fresh mainnet IBD measurements (6.135M blocks on 8 GB Linux host):**
 
 | Metric | End of IBD (before restart) | After clean restart | Delta |
@@ -88,9 +88,12 @@
 
 * **Root cause:**
   * The UTXO cache (`CCoinsViewDB::BatchWrite`) is **already** chunked into `16.00 MiB` partial batches and flushed cleanly 8 times during IBD (`~693–703 MB` in `4.1–4.9s`) plus `543.2 MiB` on shutdown (`3.88s` across 15 partial batches).
-  * By contrast, `BlockTreeDB::WriteBatchSync()` has **no chunking** — on the first hourly flush after syncing 6.135M headers, it took **`21,990.91 ms` (22s)** to serialize all 6.135M dirty `CBlockIndex` entries into **one** `~860 MB` `CDBBatch` + `~860 MB` LevelDB memtable (`~1.7 GiB` spike) while `m_dirty_blockindex` simultaneously held 6.135M `std::set` nodes (`~295 MB`).
+  * By contrast, `BlockTreeDB::WriteBatchSync()` writes all dirty entries in one atomic `WriteBatch(batch, true)` — on the first hourly flush after syncing 6.135M headers, it took **`21,990.91 ms` (22s)** to serialize all 6.135M dirty `CBlockIndex` entries (`~860 MB` `CDBBatch` + `~860 MB` LevelDB memtable) while `m_dirty_blockindex` held 6.135M `std::set` nodes (`~295 MB`).
   * `glibc` malloc retains these fragmented arena pages after freeing them (forcing `1.23 GiB` into Swap on an 8 GB host), whereas restarting drops anonymous heap directly to **`1.83 GiB` (`Swap: 0 kB`, flat)** — proving **no continuous per-block memory leak** (`~1.60 GiB` is the permanent `m_block_index` + `vChain` footprint for 6.135M × 176 B `CBlockIndex`).
-* **Recommended fix:** Chunk `BlockTreeDB::WriteBatchSync()` at `16 MiB` (`if (batch.SizeEstimate() > 16 * 1024 * 1024) { if (!WriteBatch(batch, /*fSync=*/false)) return false; batch.Clear(); }`), writing `fileInfo` and `DB_LAST_BLOCK` in the final `WriteBatch(batch, /*fSync=*/true)` batch to preserve crash consistency. Cuts the single-shot allocation from `~1.7 GiB` → `~32 MiB`.
+* **Decision — Deferred (keep atomic, matching `bitcoin-core-284` and `qtum`):**
+  * Neither Bitcoin Core nor Qtum chunks `WriteBatchSync()` because `BlockTreeDB` has no multi-batch crash journal (unlike `CCoinsViewDB`'s `DB_HEAD_BLOCKS` transition marker in `txdb.cpp`).
+  * `m_dirty_blockindex` is a `std::set<CBlockIndex*>` ordered by pointer address (not height), so splitting `WriteBatchSync()` risks persisting a child `CBlockIndex` before its parent or mismatching `DB_BLOCK_FILES` / `DB_LAST_BLOCK` on mid-flush power loss — potentially breaking `LoadBlockIndexDB()` and forcing a `-reindex`.
+  * Because the spike occurs only **once** during a fresh IBD from height `0` (hourly writes post-IBD take `1–4 ms`, steady-state RAM is `1.83 GiB`), preserving LevelDB write atomicity is the safer trade-off.
 
 ---
 
@@ -113,23 +116,23 @@
 
 ---
 
-### NET-4 [MEDIUM — Open]: `m_service_headers` (`HeaderSpamFilter`) unbounded growth, `addPoint()` replay reset, and `26.2` `GetAddrLocal()` key bug
+### NET-4 [MEDIUM — Fixed in `d2929f991e` / `d2a09a422a`]: `m_service_headers` (`HeaderSpamFilter`) unbounded growth, `addPoint()` replay reset, and `26.2` `GetAddrLocal()` key bug
 
 * **Locations:**
-  * `28.4`: `CNodeHeaders` [`src/net_processing.cpp#L511-L602`](../src/net_processing.cpp#L511-L602), map [`src/net_processing.cpp#L951`](../src/net_processing.cpp#L951), helpers [`src/net_processing.cpp#L1416-L1435`](../src/net_processing.cpp#L1416-L1435), lookup [`src/net_processing.cpp#L1846`](../src/net_processing.cpp#L1846) (`pfrom.addr`), cleanup [`src/net_processing.cpp#L5629`](../src/net_processing.cpp#L5629) (`MaybeDiscourageAndDisconnect`)
-  * `26.2`: `CNodeHeaders` `src/net_processing.cpp#L491-L574`, map `src/net_processing.cpp#L850`, helpers `src/net_processing.cpp#L1247-L1265`, lookup `src/net_processing.cpp#L1642` (`pfrom.GetAddrLocal()`), cleanup `src/net_processing.cpp#L5231`
+  * `28.4`: `CNodeHeaders` [`src/net_processing.cpp#L511-L609`](../src/net_processing.cpp#L511-L609), map [`src/net_processing.cpp#L958`](../src/net_processing.cpp#L958), helpers [`src/net_processing.cpp#L1422-L1479`](../src/net_processing.cpp#L1422-L1479), lookup [`src/net_processing.cpp#L1889`](../src/net_processing.cpp#L1889) (`pfrom.addr`), cleanup [`src/net_processing.cpp#L5711`](../src/net_processing.cpp#L5711) (`MaybeDiscourageAndDisconnect`)
+  * `26.2`: `CNodeHeaders` `src/net_processing.cpp#L491-L587`, map `src/net_processing.cpp#L857`, helpers `src/net_processing.cpp#L1254-L1309`, lookup `src/net_processing.cpp#L1686` (`pfrom.addr`), cleanup `src/net_processing.cpp#L5313`
 * **Cross-check (`bitcoin-core-284` vs `qtum` vs `blackcoin-more-284` / `26.2`):**
   * Does not exist in `bitcoin-core-284` (ported from Qtum).
-  * `qtum` (`time/core28`) has the same unbounded `m_service_headers`, the same `addPoint()` eviction order bug, and still uses `pfrom.GetAddrLocal()` (`L1839`).
-  * `blackcoin-more-284` already fixed `pfrom.GetAddrLocal()` → `pfrom.addr` (`L1846`) and raised `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE` to `2000`, whereas `blackcoin-more-262` still has `pfrom.GetAddrLocal()` (`L1642`) and `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE = 500`.
+  * `qtum` (`time/core28`) has the same unbounded `m_service_headers`, the same `addPoint()` eviction order bug (`L560-L575`), and still passes `pfrom.GetAddrLocal()` (`L1839`).
+  * `blackcoin-more-284` previously fixed `pfrom.GetAddrLocal()` → `pfrom.addr` and raised `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE` to `2000`, whereas `blackcoin-more-262` still had `pfrom.GetAddrLocal()` (shared local-IP bucket bug, especially severe with Blackcoin's `maxCount >= 20` check).
 * **Root causes (3 distinct issues):**
-  1. **Unbounded `m_service_headers` growth (`28.4`, `26.2`, `qtum`):** Every unique IP that sends a post-IBD header inserts a `CNodeHeaders` entry (up to `2,000` `std::map<int, int>` nodes ≈ `~96 KB` per IP in `28.4`). `CleanAddressHeaders()` is only called in `MaybeDiscourageAndDisconnect()` (and performs a linear `O(N)` scan under `cs_main`), with no size cap or idle TTL. Live mainnet testing observed **6,318 peer connections in ~10 hours**.
-  2. **CRITICAL `26.2`-only bug (`pfrom.GetAddrLocal()` at `26.2:L1642`):** `GetAddrLocal()` returns our own local IP rather than the remote peer's IP (`pfrom.addr`), so **all peers share a single `CNodeHeaders` bucket** (20 honest peers announcing the same block height hit `maxCount >= maxAvg * 2` and ban the 20th honest peer) and `CleanAddressHeaders(pnode.addr)` never matches anything.
-  3. **`CNodeHeaders::addPoint()` lowest-height replay bypass (`28.4:L584-L595`, `26.2:L562-L573`):** `addPoint(height)` calls `points.erase(points.begin())` when `points.size() == maxSize` *before* `points.find(height)`. When full, replaying the lowest retained height deletes its own counter and resets it to `1` every time instead of incrementing it.
-* **Recommended fix:**
-  1. **Bound `m_service_headers` with an idle TTL + hard cap (do *not* blindly erase on normal disconnect in `FinalizeNode()`, or a spammer can reset their counter by disconnecting/reconnecting):** track `last_updated` per `CNodeHeaders` entry, prune idle entries (e.g. `> 1h`) and evict the oldest entry when `m_service_headers.size() >= 1024` inside `ServiceHeaders()`.
-  2. **In `26.2` (`L1642`):** fix `ServiceHeaders(pfrom.GetAddrLocal())` → `ServiceHeaders(pfrom.addr)` (and optionally align `DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE` with `28.4`'s `2000`).
-  3. **In `CNodeHeaders::addPoint()` (`28.4` & `26.2`):** check `points.find(height)` first; if found, increment and return; only evict `points.begin()` when inserting a new distinct height with `points.size() >= maxSize`.
+  1. **Unbounded `m_service_headers` growth:** Every unique IP sending a post-IBD header inserted a `CNodeHeaders` entry (up to `2,000` `std::map<int, int>` nodes ≈ `~96 KB` per IP in `28.4`), only evicted in `MaybeDiscourageAndDisconnect()`.
+  2. **CRITICAL `26.2`-only bug (`pfrom.GetAddrLocal()`):** Keyed all peers into a single shared local-IP bucket, risking false-positive `"header-spam"` bans once 20 honest peers announce the same block height, and making `CleanAddressHeaders(pnode.addr)` a no-op.
+  3. **`CNodeHeaders::addPoint()` lowest-height replay bypass:** Erased `points.begin()` *before* `points.find(height)`, resetting the lowest height's counter to `1` on replay when full.
+* **Resolution (`d2929f991e` in `28.4`, `d2a09a422a` in `26.2`):**
+  1. Added `last_updated` tracking (`Touch()` / `LastUpdated()`) on `CNodeHeaders` and bounded `m_service_headers` at `MAX_SERVICE_HEADERS_ENTRIES = 1024` (pruning entries idle `> 1h`, or evicting the oldest entry if still at capacity) — keeping voluntary-reconnect spam protection intact while capping memory and bounding `CleanAddressHeaders()`.
+  2. Fixed `CNodeHeaders::addPoint()` to increment existing heights in place before evicting `points.begin()` for new distinct heights.
+  3. Fixed `26.2` `ProcessNetBlockHeaders` to key `ServiceHeaders()` by `pfrom.addr` instead of `pfrom.GetAddrLocal()`.
 
 ---
 
@@ -141,12 +144,13 @@
 
 ---
 
-### NET-6 [MEDIUM]: `BLOCK_DOWNLOAD_TIMEOUT_BASE` is 10× tighter than Bitcoin Core (`64s` vs `600s`)
+### NET-6 [MEDIUM — Fixed in `14459f0340` / `e7f297cb6f`]: `BLOCK_DOWNLOAD_TIMEOUT_BASE` was 10× tighter than Bitcoin Core (`64s` vs `600s`)
 
-* **Locations:** [`src/net_processing.cpp#L141-L143`](../src/net_processing.cpp#L141-L143) and [`src/net_processing.cpp#L6548`](../src/net_processing.cpp#L6548)
-* **Root cause:** Bitcoin Core computes `nPowTargetSpacing (600s) * (1.0 + 0.5 * nOtherPeers)` = **600s base (+300s/peer)**. Replacing `nPowTargetSpacing` with Blackcoin's `nTargetSpacing (64s)` without scaling `BLOCK_DOWNLOAD_TIMEOUT_BASE` / `PER_PEER` shrank the timeout to **64s base (+32s/peer)**.
-* **Impact:** Slow or Tor peers delivering 16-block IBD batches can be prematurely disconnected during IBD.
-* **Recommended fix:** Increase `BLOCK_DOWNLOAD_TIMEOUT_BASE` (e.g. `4.0` → `256s`, matching `STALE_CHECK_INTERVAL`, or `8.0` → `512s`) and `BLOCK_DOWNLOAD_TIMEOUT_PER_PEER` (e.g. `2.0` → `128s`).
+* **Locations:**
+  * `28.4`: [`src/net_processing.cpp#L140-L145`](../src/net_processing.cpp#L140-L145) and [`src/net_processing.cpp#L6542-L6550`](../src/net_processing.cpp#L6542-L6550)
+  * `26.2`: `src/net_processing.cpp#L136-L141` and `src/net_processing.cpp#L6142-L6150`
+* **Root cause:** Bitcoin Core computes `nPowTargetSpacing (600s) * (1.0 + 0.5 * nOtherPeers)` = **600s base (+300s/peer)**. Replacing `nPowTargetSpacing` with Blackcoin's `nTargetSpacing (64s)` without scaling `BLOCK_DOWNLOAD_TIMEOUT_BASE` / `PER_PEER` shrank the timeout to **64s base (+32s/peer)** (same unscaled `1` / `0.5` pattern in Qtum), leaving minimal margin for slow/Tor peers or disk flushes during IBD.
+* **Resolution (`14459f0340` in `28.4`, `e7f297cb6f` in `26.2`):** Scaled `BLOCK_DOWNLOAD_TIMEOUT_BASE` to `4` (`256s` base) and `BLOCK_DOWNLOAD_TIMEOUT_PER_PEER` to `2` (`+128s`/peer) with inline documentation, while leaving the separate 2s `BLOCK_STALLING_TIMEOUT` intact for unresponsive peers. Verified no functional tests depend on the old `64s` value.
 
 ---
 
@@ -193,7 +197,7 @@
 
 | Mechanism / Constant | Bitcoin Core 28.4.0 (PoW, 600s) | Blackcoin More 28.4.2 (PoS, 64s) | Assessment |
 |---|---|---|---|
-| **PoS Header Anti-DoS** | `CheckProofOfWork` + `HeadersSyncState` | `HeaderSpamFilter` + Rolling Sync Checkpoints (`tip - 500`) + `HasValidProofOfWork` + `PermittedDifficultyTransition` | **Hardened (`POS-2` & `NET-9` fixed)** — fix **NET-4** (`m_service_headers` cap) |
+| **PoS Header Anti-DoS** | `CheckProofOfWork` + `HeadersSyncState` | `HeaderSpamFilter` + Rolling Sync Checkpoints (`tip - 500`) + `HasValidProofOfWork` + `PermittedDifficultyTransition` | **Hardened (`POS-2`, `NET-4`, `NET-9` fixed)** |
 | **Initial Headers Sync (`INV` fallback + Scrypt `REDOWNLOAD`)** | 600s blocks, ~870k SHA256d headers (0–1 extra peers) | 64s blocks, 6.136M headers, 319k Scrypt headers | **Fixed (`NET-9`: `559b6217e5` / `63cbc72762`)**: outbound-preferred `INV` fallback + stale `HeadersSyncState` fast-forward from `m_best_header->pprev` |
 | **Compact Block Prefill** | CoinBase (`vtx[0]`) only | Marker (`vtx[0]`) + Coinstake (`vtx[1]`) + `vchBlockSig` | **Good design** (verified `ReadBlockFromDisk` sets `nFlags` at line 883) |
 | **Fast-Relay (`NewPoWValidBlock`)** | Relays before `ConnectBlock` | Gated to PoW only (PoS waits for `CheckProofOfStake` in `ConnectBlock`) | **Correct for PoS** — prevents relaying invalid-kernel PoS blocks |
@@ -202,9 +206,9 @@
 | **`NODE_NETWORK_LIMITED_MIN_BLOCKS`** | `288` (~2 days) | `2700` (~2 days) / allow conn `1350` (~1 day) | **Well-tuned** for 64s blocks |
 | **`CHAIN_SYNC_TIMEOUT` / `STALE_CHECK_INTERVAL`** | `20 min` / `10 min` | `20 min` (`559b6217e5`) / `256s` (4 blocks) | **Aligned (`20 min`)** with `26.2`, Core, and `p2p_outbound_eviction.py`; still watch slow `PRESYNC` peers `> 22 min` |
 | **`MAX_FUTURE_BLOCK_TIME`** | `2 hours` | `10 min` (`chain.h:30`) | **Well-tuned** for PoS (`nStakeTimestampMask = 16s`) |
-| **`BLOCK_DOWNLOAD_TIMEOUT_BASE` / `PER_PEER`** | `600s` / `300s` | `64s` / `32s` | **Too tight** — increase for Tor/slow IBD peers (**NET-6**) |
+| **`BLOCK_DOWNLOAD_TIMEOUT_BASE` / `PER_PEER`** | `600s` / `300s` | `256s` / `128s` (`14459f0340` / `e7f297cb6f`) | **Fixed (`NET-6`)** — scaled `4` / `2` for 64s spacing; 2s `BLOCK_STALLING_TIMEOUT` intact |
 | **Inbound Invalid-Fork Loop** | PoW minority fork stalls | PoS minority fork keeps mining every 64s (~195 MB / 8h loop) | **Fixed for pre-checkpoint forks (`NET-7`)** |
-| **IBD Block-Index Memory (`6.135M` blocks)** | ~870k blocks (~180 MB `m_block_index`) | 6.135M blocks (**1.83 GiB** steady-state baseline + **~1.8 GiB** single-batch `WriteBatchSync` spike → 4.19 GiB IBD peak) | **Open (`MEM-1`)**: chunk `WriteBatchSync` at `16 MiB` (matching `txdb.cpp`) to eliminate the ~1.7 GiB spike |
+| **IBD Block-Index Memory (`6.135M` blocks)** | ~870k blocks (~180 MB `m_block_index`) | 6.135M blocks (**1.83 GiB** steady-state baseline + one-time **~1.8 GiB** atomic `WriteBatchSync` IBD spike) | **Deferred (`MEM-1`)**: keep `WriteBatchSync` atomic (matching Core/Qtum) to avoid mid-flush crash corruption |
 
 ---
 
