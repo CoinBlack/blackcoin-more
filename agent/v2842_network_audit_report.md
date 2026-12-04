@@ -1,15 +1,15 @@
 # Blackcoin More v28.4.2 — Networking Deep-Dive Audit Report
 
-**Scope:** Diff-driven P2P, networking, and live mainnet IBD audit of `blackcoin-more-284` (`v28.x-dev`, HEAD `559b6217e5`) compared against upstream `bitcoin-core-284` (`v28.4.0`) and `blackcoin-more-262` (`26.x-cb`, HEAD `63cbc72762`), validated end-to-end against fresh full mainnet IBDs through heights `6,135,872` and `6,136,397`.
+**Scope:** Diff-driven P2P, networking, and live mainnet IBD audit of `blackcoin-more-284` (`v28.x-dev`, HEAD `4323b9009e`) compared against upstream `bitcoin-core-284` (`v28.4.0`) and `blackcoin-more-262` (`master_bdev`, HEAD `c64ecff130`), validated end-to-end against fresh full mainnet IBDs through heights `6,135,872` and `6,136,397`.
 
 ## Diff Surface Area (`bitcoin-core-284` → `blackcoin-more-284`)
 
 | File | Changed Lines | Notes |
 |---|---:|---|
-| `src/net_processing.cpp` | 313 | Header spam filter, `ProcessNetBlock`, PoS `SER_POSMARKER`, `-blockunknownservices`, fixed feefilter, `NET-9` `INV` + presync fast-forward, PoS timeouts |
+| `src/net_processing.cpp` | 366 | Header spam filter, `ProcessNetBlock`, PoS `SER_POSMARKER`, `-blockunknownservices`, fixed feefilter, `NET-9` `INV` + presync fast-forward, PoS timeouts |
 | `src/netgroup.cpp` | 40 | `g_relax_network_mask` dev toggle |
 | `src/blockencodings.cpp` / `.h` | 40 | PoS compact blocks (`vchBlockSig`, coinstake prefill) |
-| `src/net_processing.h` | 23 | Header spam filter defaults, `block_unknown_services`, dead declaration |
+| `src/net_processing.h` | 20 | Header spam filter defaults, `block_unknown_services` |
 | `src/net.cpp` / `.h` | 21 | `MAX_OUTBOUND = 16`, `-staking` guard on block-relay/anchors, `CDataStream` |
 | `src/headerssync.cpp` / `.h` | 7 | `nFlags` in `CompressedHeader` (`52` bytes) |
 | `src/protocol.h` | 4 | Comments (`NODE_NETWORK_LIMITED = 2700` blocks) |
@@ -25,7 +25,7 @@
 | **MEM-1** | **MEDIUM** | **Open** | [`src/node/blockstorage.cpp#L81-L92`](../src/node/blockstorage.cpp#L81-L92) | Unchunked single-shot `BlockTreeDB::WriteBatchSync()` dumps all 6.135M headers in one ~860 MB batch (`22s`), causing a `~1.8 GiB` IBD RAM/Swap spike pinned in glibc arenas until restart |
 | **NET-4** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L951`](../src/net_processing.cpp#L951), [`src/net_processing.cpp#L581-L596`](../src/net_processing.cpp#L581-L596) | `m_service_headers` (`CNodeHeaders`) has no size cap/TTL (unbounded growth); `addPoint()` resets lowest height on replay; `26.2` still keys by `pfrom.GetAddrLocal()` (shared bucket bug) |
 | **NET-6** | **MEDIUM** | **Open** | [`src/net_processing.cpp#L141-L143`](../src/net_processing.cpp#L141-L143) | `BLOCK_DOWNLOAD_TIMEOUT_BASE = 1` × `64s` = `64s` (10× tighter than Bitcoin Core's `600s`) |
-| **NET-8** | **LOW** | **Open** | [`src/net_processing.h#L168-L170`](../src/net_processing.h#L168-L170) | Dead free-function declaration `ProcessNetBlock(...)` with no definition |
+| **NET-8** | **LOW** | **Fixed (`4323b9009e` / `c64ecff130`)** | [`src/net_processing.h`](../src/net_processing.h) | Removed dead free-function declaration `ProcessNetBlock(...)` (pre-`PeerManagerImpl` Qtum remnant) in both `28.4` and `26.2` |
 | **NET-5** | **MEDIUM** | **Fixed (`d11c18bc68`)** | [`src/net_processing.cpp#L6075-L6110`](../src/net_processing.cpp#L6075-L6110) | `MaybeSendFeefilter` now honors `MAX_MONEY` during IBD and switches to fixed `min_relay_feerate` on exit |
 | **POS-2** | **MEDIUM** | **Fixed (`5f1b33d6cf` / `bcdaaadc80`)** | [`src/validation.cpp#L4205-L4222`](../src/validation.cpp#L4205-L4222), [`src/pow.cpp#L101-L132`](../src/pow.cpp#L101-L132) | `HasValidProofOfWork()` checks PoW (`GetPoWHash()`), PoS `nBits`, and post-V2 PoS timestamp mask; `PermittedDifficultyTransition()` bounds single-block PoS difficulty jumps with compact-rounded `posLimitV2` — verified end-to-end on full fresh mainnet IBD |
 | **NET-7** | **MEDIUM** | **Fixed (`1455d9575a` / `d08fee64d8`)** | [`src/validation.cpp#L4456-L4482`](../src/validation.cpp#L4456-L4482) | `AcceptBlockHeader` enforces `GetLastCheckpoint()` (`<=`) both inside `BLOCK_FAILED_MASK` and for new headers — verified live rejecting pre-V3.2 fork peers on contact at height `6,131,636` |
@@ -164,11 +164,13 @@
 
 ---
 
-### NET-8 [LOW]: Dead free-function declaration in `net_processing.h`
+### NET-8 [LOW — Fixed in `4323b9009e` / `c64ecff130`]: Dead free-function declaration in `net_processing.h`
 
-* **Location:** [`src/net_processing.h#L168-L170`](../src/net_processing.h#L168-L170)
-* **Root cause:** `bool ProcessNetBlock(const CChainParams& chainparams, ...);` is an unused Qtum remnant with no definition (the real function is `PeerManagerImpl::ProcessNetBlock`).
-* **Recommended fix:** Remove those 3 lines.
+* **Locations:**
+  * `28.4`: [`src/net_processing.h#L165-L168`](../src/net_processing.h#L165-L168) (removed `-4` lines)
+  * `26.2`: `src/net_processing.h#L127-L130` (removed `-3` lines)
+* **Root cause:** `bool ProcessNetBlock(const CChainParams& chainparams, ...);` was a pre-`PeerManagerImpl` Qtum header remnant (originally from Qtum `56da631480` in 2021, already deleted in current `qtum/src/net_processing.h`) with no definition or callers — the real function is the private member `PeerManagerImpl::ProcessNetBlock(...)`.
+* **Resolution (`4323b9009e` in `28.4`, `c64ecff130` in `26.2`):** Removed the unused declaration from `src/net_processing.h` in both repos.
 
 ---
 
