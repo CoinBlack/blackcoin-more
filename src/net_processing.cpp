@@ -72,8 +72,8 @@ static constexpr auto HEADERS_RESPONSE_TIME{2min};
 // blackcoin: 8 at 50% of max outbound of 16 peers
 static constexpr int32_t MAX_OUTBOUND_PEERS_TO_PROTECT_FROM_DISCONNECT = 8;
 /** Timeout for (unprotected) outbound peers to sync to our chainwork */
-// blackcoin: change to reflect 8 blocks at 64s block time (Bitcoin default is 2 blocks at 10min block time)
-static constexpr auto CHAIN_SYNC_TIMEOUT{512s};
+// Restore 20min (matching Bitcoin Core/Qtum/26.2 and p2p_outbound_eviction.py) so initial 6.13M-header PRESYNC isn't evicted mid-sync
+static constexpr auto CHAIN_SYNC_TIMEOUT{20min};
 /** How frequently to check for stale tips */
 // blackcoin: change to reflect 4 block at 64s block time (Bitcoin default is 1 block at 10min block time)
 static constexpr auto STALE_CHECK_INTERVAL{256s};
@@ -3326,6 +3326,44 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     // REDOWNLOAD) can be validated without further anti-DoS checks.
     bool already_validated_work = false;
 
+    // If another peer has already synced m_best_header past our anti-DoS
+    // work threshold and this batch is already on our best header chain,
+    // abort the stale HeadersSyncState and fast-forward straight to tip
+    // instead of re-downloading millions of already-known headers.
+    if (WITH_LOCK(peer.m_headers_sync_mutex, return peer.m_headers_sync != nullptr)) {
+        const arith_uint256 min_work = GetAntiDoSWorkThreshold();
+        std::optional<CBlockLocator> fast_forward_locator;
+        int known_height{0};
+        int target_height{0};
+        {
+            LOCK(cs_main);
+            if (m_chainman.m_best_header != nullptr && m_chainman.m_best_header->nChainWork >= min_work) {
+                const CBlockIndex* last_known = m_chainman.m_blockman.LookupBlockIndex(headers.back().GetHash());
+                if (last_known != nullptr && last_known != m_chainman.m_best_header && IsAncestorOfBestHeaderOrTip(last_known)) {
+                    UpdateBlockAvailability(pfrom.GetId(), last_known->GetBlockHash());
+                    const CBlockIndex* pindexStart = m_chainman.m_best_header->pprev ? m_chainman.m_best_header->pprev : m_chainman.m_best_header;
+                    fast_forward_locator = GetLocator(pindexStart);
+                    known_height = last_known->nHeight;
+                    target_height = pindexStart->nHeight;
+                }
+            }
+        }
+        if (fast_forward_locator) {
+            {
+                LOCK(peer.m_headers_sync_mutex);
+                peer.m_headers_sync.reset(nullptr);
+                LOCK(m_headers_presync_mutex);
+                m_headers_presync_stats.erase(pfrom.GetId());
+            }
+            peer.m_last_getheaders_timestamp = {};
+            if (MaybeSendGetHeaders(pfrom, *fast_forward_locator, peer)) {
+                LogPrint(BCLog::NET, "Initial headers sync superseded for peer=%d (height=%d); requesting headers from %d\n",
+                        pfrom.GetId(), known_height, target_height);
+            }
+            return;
+        }
+    }
+
     // If we're in the middle of headers sync, let it do its magic.
     bool have_headers_sync = false;
     {
@@ -4531,7 +4569,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // our initial peer is unresponsive (but less bandwidth than we'd
             // use if we turned on sync with all peers).
             CNodeState& state{*Assert(State(pfrom.GetId()))};
-            if (state.fSyncStarted || (!peer->m_inv_triggered_getheaders_before_sync && *best_block != m_last_block_inv_triggering_headers_sync)) {
+            if (state.fSyncStarted || ((state.fPreferredDownload || m_num_preferred_download_peers == 0) && !peer->m_inv_triggered_getheaders_before_sync && *best_block != m_last_block_inv_triggering_headers_sync)) {
                 if (MaybeSendGetHeaders(pfrom, GetLocator(m_chainman.m_best_header), *peer)) {
                     LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n",
                             m_chainman.m_best_header->nHeight, best_block->ToString(),
