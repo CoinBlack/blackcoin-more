@@ -184,6 +184,13 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     }
 
     pblock->nTime = GetAdjustedTimeSeconds();
+    if (pwallet) {
+        // Mask PoS block time before selecting mempool txs so v1 txs with
+        // nTime > masked block time cannot be included and fail CheckBlock (bad-tx-time).
+        pblock->nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
+        // Reserve extra block weight headroom for the coinstake tx added after addPackageTxs().
+        nBlockWeight += 12000;
+    }
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
 
     int nPackagesSelected = 0;
@@ -218,7 +225,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         *pfPoSCancel = true;
         pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), true);
         CMutableTransaction txCoinStake;
-        txCoinStake.nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
+        // Reuse the masked block timestamp passed to addPackageTxs() so
+        // coinstake time cannot drift behind selected transactions.
+        txCoinStake.nTime = pblock->nTime;
 
         // Ghost block: valid kernel found but timestamp <= MTP.
         // The timer guard and boundary-aligned sleeps in PoSMiner()
