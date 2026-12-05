@@ -335,6 +335,9 @@ CoinsResult AvailableCoins(const CWallet& wallet,
             continue;
 
         int nDepth = wallet.GetTxDepthInMainChain(wtx);
+        // Skip conflicted transactions (negative depth) so callers like listunspent cannot expose them.
+        if (nDepth < 0)
+            continue;
         // We should not consider coins which aren't at least in our mempool
         if (nDepth == 0 && !wtx.InMempool())
             continue;
@@ -1235,9 +1238,27 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     // Blackcoin: and if we don't pay enough fees, reduce the change
     else if (!coin_selection_params.m_subtract_fee_outputs && change_pos && fee_needed > current_fee) {
         auto& change = txNew.vout.at(*change_pos);
-        change.nValue -= fee_needed - current_fee;
+        const CAmount change_reduction = fee_needed - current_fee;
+        if (change_reduction >= change.nValue) {
+            // Drop change completely into the fee if the fee shortfall consumes it.
+            txNew.vout.erase(txNew.vout.begin() + *change_pos);
+            change_pos = std::nullopt;
+        } else {
+            change.nValue -= change_reduction;
+            if (!MoneyRange(change.nValue)) {
+                return util::Error{Untranslated(STR_INTERNAL_BUG("Change adjustment: change output out of range"))};
+            }
+            // Avoid creating a non-viable or dust change output (mempool-rejected without RBF).
+            if (change.nValue < coin_selection_params.min_viable_change || IsDust(change, wallet.chain().relayDustFee())) {
+                txNew.vout.erase(txNew.vout.begin() + *change_pos);
+                change_pos = std::nullopt;
+            }
+        }
         current_fee = result.GetSelectedValue() - CalculateOutputValue(txNew);
-        if (fee_needed != current_fee) {
+        if (fee_needed > current_fee) {
+            return util::Error{_("The transaction amount is too small to pay the fee")};
+        }
+        if (change_pos && fee_needed != current_fee) {
             return util::Error{Untranslated(STR_INTERNAL_BUG("Change adjustment: Fee needed != fee paid"))};
         }
     }
