@@ -1,6 +1,6 @@
 Blackcoin More
 =====================================
-[![build](https://github.com/CoinBlack/blackcoin-more/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/CoinBlack/blackcoin-more/actions/workflows/build.yml)
+[![build and push docker images](https://github.com/CoinBlack/blackcoin-more/actions/workflows/build_push_docker_images.yml/badge.svg?branch=26.x)](https://github.com/CoinBlack/blackcoin-more/actions/workflows/build_push_docker_images.yml)
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/CoinBlack/blackcoin-more)
 
