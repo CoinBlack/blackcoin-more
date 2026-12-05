@@ -183,8 +183,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         pblock->nVersion = gArgs.GetIntArg("-blockversion", pblock->nVersion);
     }
 
-    pblock->nTime = GetAdjustedTimeSeconds();
-    if (pwallet) {
+    pblock->nTime = m_options.pos_block_time ? m_options.pos_block_time : GetAdjustedTimeSeconds();
+    if (pwallet || m_options.pos_block_time) {
         // Mask PoS block time before selecting mempool txs so v1 txs with
         // nTime > masked block time cannot be included and fail CheckBlock (bad-tx-time).
         pblock->nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
