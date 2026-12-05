@@ -15,6 +15,8 @@
 #include <undo.h>
 #include <validation.h>
 
+#include <algorithm>
+
 using kernel::ApplyCoinHash;
 using kernel::CCoinsStats;
 using kernel::GetBogoSize;
@@ -146,9 +148,9 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
             }
         }
 
-        // Save pre-block coinstake amounts to compute per-block deltas
-        const CAmount coinstake_before = m_total_coinstake_amount;
-        const CAmount coinstake_input_before = m_total_coinstake_input_amount;
+        // Save pre-block running totals to compute per-block net creation for pre-PoSv3 PoS blocks
+        const CAmount total_amount_before = m_total_amount;
+        const CAmount unspendables_scripts_before = m_total_unspendables_scripts;
 
         // Add the new utxos created from the block
         assert(block.data);
@@ -215,13 +217,18 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
         }
 
         // Compute the effective subsidy for this block.
-        // Pre-PoSv3 PoS blocks have coin-age-based rewards rather than a
-        // fixed protocol subsidy.  Use the actual staking reward so the
-        // cumulative unclaimed_rewards accounting stays consistent.
+        // Pre-PoSv3 PoS blocks have coin-age-based rewards rather than a fixed
+        // protocol subsidy. Because coinstake outputs also collect regular tx
+        // fees, using (coinstake_out - coinstake_in) would double-count tx fees
+        // as both subsidy and unclaimed_rewards. Instead, compute net newly
+        // created coins across the whole block (spendable delta + unspendable
+        // script outputs), clamped at 0 so any uncollected fees still register
+        // as unclaimed_rewards.
         CAmount effective_subsidy;
         if (block.is_pos && !Params().GetConsensus().IsProtocolV3(block.data->nTime)) {
-            effective_subsidy = (m_total_coinstake_amount - coinstake_before) -
-                                (m_total_coinstake_input_amount - coinstake_input_before);
+            const CAmount block_net_created = (m_total_amount - total_amount_before) +
+                                              (m_total_unspendables_scripts - unspendables_scripts_before);
+            effective_subsidy = std::max<CAmount>(0, block_net_created);
         } else {
             effective_subsidy = block_subsidy;
         }
@@ -475,9 +482,9 @@ bool CoinStatsIndex::ReverseBlock(const CBlock& block, const CBlockIndex* pindex
         }
     }
 
-    // Save pre-block coinstake amounts to compute per-block deltas
-    const CAmount coinstake_before = m_total_coinstake_amount;
-    const CAmount coinstake_input_before = m_total_coinstake_input_amount;
+    // Save pre-block running totals to mirror CustomAppend for pre-PoSv3 PoS blocks
+    const CAmount total_amount_before = m_total_amount;
+    const CAmount unspendables_scripts_before = m_total_unspendables_scripts;
 
     // Remove the new UTXOs that were created from the block
     for (size_t i = 0; i < block.vtx.size(); ++i) {
@@ -537,12 +544,15 @@ bool CoinStatsIndex::ReverseBlock(const CBlock& block, const CBlockIndex* pindex
     }
 
     if (pindex->nHeight > 0) {
-        const CAmount block_coinstake_output = coinstake_before - m_total_coinstake_amount;
-        const CAmount block_coinstake_input = coinstake_input_before - m_total_coinstake_input_amount;
+        // Mirror CustomAppend: spendable outputs were subtracted from m_total_amount
+        // (and spent prevouts added back), and unspendable outputs were subtracted
+        // from m_total_unspendables_scripts.
+        const CAmount block_net_created = (total_amount_before - m_total_amount) +
+                                          (unspendables_scripts_before - m_total_unspendables_scripts);
 
         CAmount effective_subsidy;
         if (block.IsProofOfStake() && !Params().GetConsensus().IsProtocolV3(block.nTime)) {
-            effective_subsidy = block_coinstake_output - block_coinstake_input;
+            effective_subsidy = std::max<CAmount>(0, block_net_created);
         } else {
             effective_subsidy = GetBlockSubsidy(pindex->nHeight, Params().GetConsensus(), block.IsProofOfStake());
         }
