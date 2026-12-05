@@ -341,8 +341,8 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           tags: |
-            ${{ env.DOCKER_HUB_DEST }}/blackcoin-more-28.4.1-debian:${{ github.ref_name }}
-            ghcr.io/${{ steps.ghcr.outputs.owner }}/blackcoin-more-28.4.1-debian:${{ github.ref_name }}
+            ${{ env.DOCKER_HUB_DEST }}/blackcoin-more-28.4.2-debian:${{ github.ref_name }}
+            ghcr.io/${{ steps.ghcr.outputs.owner }}/blackcoin-more-28.4.2-debian:${{ github.ref_name }}
 
       - name: Build and push minimal multi-arch image
         uses: docker/build-push-action@v7.4.0
@@ -355,8 +355,8 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           tags: |
-            ${{ env.DOCKER_HUB_DEST }}/blackcoin-more-28.4.1-minimal:${{ github.ref_name }}
-            ghcr.io/${{ steps.ghcr.outputs.owner }}/blackcoin-more-28.4.1-minimal:${{ github.ref_name }}
+            ${{ env.DOCKER_HUB_DEST }}/blackcoin-more-28.4.2-minimal:${{ github.ref_name }}
+            ghcr.io/${{ steps.ghcr.outputs.owner }}/blackcoin-more-28.4.2-minimal:${{ github.ref_name }}
 
   github-release:
     name: Publish Rolling GitHub Pre-release
@@ -415,7 +415,6 @@ jobs:
       - name: Create or update rolling pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_DEBUG: api
         run: |
           set -euo pipefail
           TAG="${{ github.ref_name }}-latest"

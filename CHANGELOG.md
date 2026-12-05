@@ -1,5 +1,23 @@
 # Changelog
 
+## v28.4.2-pre_20261205 (2026-12-05)
+- **Checkpoints & chain data:** Updated mainnet (`6132000`) and testnet (`3056000`) checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData` for Protocol V3.2
+- Enforced hardened checkpoints on cached invalid and new headers in `AcceptBlockHeader()` so peers on pre-V3.2 forks are disconnected and discouraged immediately during header sync
+- Enforced PoW/PoS `nBits` bounds and post-V2 stake timestamp masking in `HasValidProofOfWork()`, and validated PoS/PoW header rules against the block body
+- Fixed `PermittedDifficultyTransition()` to allow single-block PoS difficulty jumps and compact-round `posLimitV2`, eliminating header presync stalls during IBD
+- Enforced coinbase maturity and minimum fee using block time under Protocol V3.2
+- Removed Pay-to-Anchor (P2A) handling from the script interpreter and solver
+- **P2P & networking hardening:**
+  - Bounded the header spam filter (`m_service_headers`) memory with TTL and size-cap eviction and fixed `CNodeHeaders::addPoint()` replay reset
+  - Scaled block download timeouts (`BLOCK_DOWNLOAD_TIMEOUT_BASE` / `BLOCK_DOWNLOAD_TIMEOUT_PER_PEER`) for 64-second block spacing
+  - Limited `INV` header-sync fan-out to preferred download peers and fast-forwarded stale `HeadersSyncState` presync peers
+  - Honored `MAX_MONEY` feefilter during IBD in `MaybeSendFeefilter()`
+  - Removed redundant rolling-checkpoint timestamp check and unused `ProcessNetBlock` declaration
+- **Indexing & tests:**
+  - Fixed pre-PoSv3 `coinstatsindex` fee double-counting in `effective_subsidy` / `unclaimed_rewards` (`CustomAppend` and `ReverseBlock`), cleaned up dead `ApplyStats` code, and expanded `coinstatsindex_coinstake_awareness` unit tests
+  - Fixed `TestChain100Setup` block creation (merkle root commitment and Scrypt PoW)
+- **CI & packaging:** Published multi-arch Docker images to GHCR (`ghcr.io`) alongside Docker Hub (`28.4.2`), added rolling GitHub pre-release zip uploads with `SHA256SUMS`, and restricted default workflow `GITHUB_TOKEN` permissions to `contents: read`
+
 ## v28.4.1 (2026-11-27)
 - **Protocol V3.2 activation:** Scheduled for **Monday, November 30, 2026 at 13:00:00 UTC** (`nProtocolV3_2Time = 1796043600`) — mandatory upgrade before activation
 - Fixed transaction fee double-counting bug in `ConnectBlock()` (Protocol V3.2)
