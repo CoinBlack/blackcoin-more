@@ -1,45 +1,34 @@
-# Optional P2P Service-Bit Filtering for Blackcoin More 28.4.0
+# Optional P2P Service-Bit Filtering (`-blockunknownservices`)
+
+> **Status:** **IMPLEMENTED** in Blackcoin More `28.4.x` (commit `1077d714ad`, off by default).  
+> **Test coverage:** **Pending** — no unit or functional tests exist yet in `src/test/` or `test/functional/`.
 
 ## Context
 
-During live network monitoring of the Blackcoin mainnet, a peer was observed advertising a non-standard service bit while running a forked client:
+During live monitoring of the Blackcoin mainnet, incompatible fork clients were observed advertising a non-standard service bit (`UNKNOWN[2^24]`, e.g. `services: 0000000001000809` / `0000000001000c0d`) while participating in P2P address gossip.
 
-```json
-{
-    "addr": "158.173.67.91:45354",
-    "subver": "/Blackcoin:30.1.1/",
-    "services": "0000000001000809",
-    "servicesnames": [
-        "NETWORK",
-        "WITNESS",
-        "P2P_V2",
-        "UNKNOWN[2^24]"
-    ]
-}
-```
+Official Blackcoin More `28.4.x` nodes already enforce **consensus-level** and **chain-selection** defenses:
+- `ContextualCheckBlock` (`src/validation.cpp`) rejects any Protocol V3.2 block containing an output with an unknown witness program version (`bad-unknown-witness-version`, version > 1).
+- Hardened checkpoints in `AcceptBlockHeader` disconnect and discourage peers on incompatible pre-V3.2 forks during header sync.
 
-This peer is running the **QuantumQuasar/QQfork v30.x** client. That project has publicly stated its intent to remove the `bad-unknown-witness-version` defense introduced in Blackcoin More 28.4.0, in order to allow witness-version scripts (> 1) on the network.
-
-The official Blackcoin More 28.4.0 node already has a **consensus-level** defense: `ContextualCheckBlock` rejects any block containing an unknown witness program version. This is the primary protection.
-
-This document proposes an **optional P2P hygiene layer** that lets node operators reject peers advertising unknown service bits. It is a secondary, opt-in measure.
+`-blockunknownservices` provides an **optional, opt-in P2P hygiene layer** that drops peers advertising reserved experimental service bits at the `VERSION` handshake and prevents their addresses from polluting `addrman` or being relayed in `addr`/`addrv2` gossip.
 
 ## Goals
 
-1. Provide an opt-in startup flag `-blockunknownservices` for node operators who want stricter peer hygiene.
-2. Disconnect inbound and outbound peers that advertise any service bit in the reserved **bits 24-31** range.
-3. Filter `addr`/`addrv2` relay so that address records carrying bits 24-31 are not stored or propagated.
-4. Avoid breaking future honest protocol upgrades by making the behavior **optional and off by default**.
-5. Keep the change minimal and isolated to P2P connection handling.
+1. Provide an opt-in startup flag `-blockunknownservices` (off by default) for node operators who want stricter peer hygiene.
+2. Disconnect inbound and outbound peers that advertise any service bit in the reserved **bits 24–31** range during `VERSION` processing (exempting `NoBan` peers).
+3. Drop `addr`/`addrv2` records carrying bits 24–31 before storing them in `addrman` or relaying them to other peers.
+4. Avoid breaking future honest protocol upgrades by keeping the flag disabled by default.
+5. Keep the implementation minimal and isolated to P2P message handling.
 
 ## Non-Goals
 
-1. This is **not a consensus change**. It does not alter block validation.
-2. It does not remove or invalidate blocks already accepted from fork peers.
-3. It does not guarantee fork nodes cannot connect — they can simply stop advertising bits 24-31.
-4. It does not prevent fork nodes from appearing in `getpeerinfo` or `getnetworkinfo` under different service-bit configurations.
+1. **Not a consensus change.** It does not alter block or transaction validation.
+2. Does not remove or invalidate blocks already accepted.
+3. Does not guarantee incompatible peers cannot connect — service bits are unauthenticated advertisements and any peer can clear bits 24–31.
+4. Does not purge pre-existing `peers.dat` entries on startup.
 
-## Known Service Bits in Blackcoin More 28.4.0
+## Known Service Bits in Blackcoin More 28.4.x
 
 Defined in `src/protocol.h`:
 
@@ -49,29 +38,34 @@ Defined in `src/protocol.h`:
 | 2 | `NODE_BLOOM` | Bloom filter support |
 | 3 | `NODE_WITNESS` | SegWit witness data support |
 | 6 | `NODE_COMPACT_FILTERS` | BIP157/158 block filters |
-| 10 | `NODE_NETWORK_LIMITED` | Last ~2 days of blocks only (BIP159) |
+| 10 | `NODE_NETWORK_LIMITED` | Last 2,700 blocks (~2 days, BIP159) |
 | 11 | `NODE_P2P_V2` | BIP324 v2 transport |
-
-The observed fork peer sets bit 24, which is outside this known set.
 
 ## Target Service-Bit Range
 
-The option must filter the reserved experimental range **bits 24-31**:
+Bits **24–31** are reserved in Bitcoin for temporary experiments and are unused by honest Blackcoin More nodes:
 
 ```cpp
 static constexpr ServiceFlags FORBIDDEN_SERVICE_BITS = ServiceFlags(
     (1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) |
-    (1ULL << 28) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31)
-);
+    (1ULL << 28) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31));
+
+static bool HasForbiddenServiceBits(ServiceFlags services)
+{
+    return (services & FORBIDDEN_SERVICE_BITS) != 0;
+}
 ```
 
-These bits are reserved in Bitcoin for temporary experiments and are the most likely range a fork project would use to avoid colliding with assigned BIP service bits. Filtering this entire range catches the current QQfork signal and any nearby variants.
+## Implemented Changes
 
-## Implementation Details
+| File | Implementation |
+|---|---|
+| `src/init.cpp` | Registers `-blockunknownservices` under `OptionsCategory::CONNECTION` (`ArgsManager::ALLOW_ANY`, default off) |
+| `src/node/peerman_args.cpp` | Plumbs `-blockunknownservices` into `PeerManager::Options::block_unknown_services` in `ApplyArgsManOptions()` |
+| `src/net_processing.h` | Adds `bool block_unknown_services{false};` to `PeerManager::Options` |
+| `src/net_processing.cpp` | Defines `FORBIDDEN_SERVICE_BITS` / `HasForbiddenServiceBits()`, disconnects in `VERSION` handler, and drops matching records in `ADDR`/`ADDRV2` handler |
 
-### 1. Add command-line option
-
-In `src/init.cpp`, under connection options, add:
+### 1. Command-line option (`src/init.cpp`)
 
 ```cpp
 argsman.AddArg("-blockunknownservices",
@@ -82,151 +76,88 @@ argsman.AddArg("-blockunknownservices",
     ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
 ```
 
-### 2. Define the forbidden bit mask
+### 2. Option plumbing (`src/node/peerman_args.cpp`, `src/net_processing.h`)
 
-Add a `constexpr` as a local helper in `src/net_processing.cpp`:
+`ApplyArgsManOptions()` maps the CLI flag into `PeerManager::Options`:
 
 ```cpp
-// Bits 24-31 are reserved in Bitcoin for temporary experiments.
-// We treat them as forbidden when -blockunknownservices is enabled.
-static constexpr ServiceFlags FORBIDDEN_SERVICE_BITS = ServiceFlags(
-    (1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) |
-    (1ULL << 28) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31)
-);
+if (auto value{argsman.GetBoolArg("-blockunknownservices")}) options.block_unknown_services = *value;
 ```
 
-### 3. Add the disconnect check for inbound and outbound peers
+### 3. `VERSION` handshake check (`src/net_processing.cpp`)
 
-In `src/net_processing.cpp`, inside the version-message handler (around line 3980). The check must be placed **before** `m_addrman.SetServices()` to prevent forbidden service bits from being recorded in addrman:
-
-```cpp
-        vRecv >> nVersion >> Using<CustomUintFormatter<8>>(nServices) >> nTime;
-        if (nTime < 0) {
-            nTime = 0;
-        }
-
-        // Must check before SetServices below to avoid recording forbidden service bits in addrman.
-        if (m_opts.block_unknown_services && !pfrom.HasPermission(NetPermissionFlags::NoBan) && HasForbiddenServiceBits(nServices))
-        {
-            LogPrint(BCLog::NET, "peer=%d advertised forbidden service bits (%08x); disconnecting\n", pfrom.GetId(), nServices);
-            pfrom.fDisconnect = true;
-            return;
-        }
-
-        vRecv.ignore(8); // Ignore the addrMe service bits sent by the peer
-        vRecv >> CNetAddr::V1(addrMe);
-        if (!pfrom.IsInboundConn())
-        {
-            // Overwrites potentially existing services. In contrast to this,
-            // unvalidated services received via gossip relay in ADDR/ADDRV2
-            // messages are only ever added but cannot replace existing ones.
-            m_addrman.SetServices(pfrom.addr, nServices);
-        }
-        if (pfrom.ExpectServicesFromConn() && !HasAllDesirableServiceFlags(nServices))
-        {
-            LogPrint(BCLog::NET, "peer=%d does not offer the expected services (%08x offered, %08x expected); disconnecting\n", pfrom.GetId(), nServices, GetDesirableServiceFlags(nServices));
-            pfrom.fDisconnect = true;
-            return;
-        }
-```
-
-**Ordering is critical here.** If the forbidden-bit check runs after `SetServices`, the address is already recorded in addrman with the bad services before the peer is disconnected. On shutdown, it gets written to peers.dat.
-
-The check does **not** use `ExpectServicesFromConn()` because that predicate returns `false` for inbound connections, and we want to prevent inbound fork connections. It explicitly checks `!pfrom.HasPermission(NetPermissionFlags::NoBan)` to ensure whitelisted peers are exempt.
-
-> **Note on Existing Connections:** Since `-blockunknownservices` is a startup-only configuration flag, enabling or disabling it requires a node restart. This restart naturally terminates all existing peer connections, ensuring that every peer is checked against the version-handshake filter upon reconnecting. No runtime rechecking is needed.
-
-### 4. Plumb the option through to PeerManager
-
-`PeerManagerImpl` is constructed with an options struct. Add a `bool block_unknown_services` field to that struct and populate it from `init.cpp` based on the `-blockunknownservices` argument.
-
-The exact struct name and path can be determined by grepping for `PeerManagerImpl` construction in `init.cpp` and `net_processing.cpp`.
-
-### 5. Filter `addr`/`addrv2` relay
-
-The goal is to prevent the node from storing or propagating address records that carry forbidden bits. In `src/net_processing.cpp`, locate the `addr`/`addrv2` message handlers. Before adding an address to `addrman`, check whether it advertises forbidden bits and skip it if so.
-
-A convenient helper to add:
+Runs for both inbound and outbound peers **before** `m_addrman.SetServices()`, preventing forbidden service bits from being recorded in `addrman`, while exempting `NetPermissionFlags::NoBan` peers:
 
 ```cpp
-static bool HasForbiddenServiceBits(ServiceFlags services)
+// Must check before SetServices below to avoid recording forbidden service bits in addrman.
+if (m_opts.block_unknown_services && !pfrom.HasPermission(NetPermissionFlags::NoBan) && HasForbiddenServiceBits(nServices))
 {
-    return (services & FORBIDDEN_SERVICE_BITS) != 0;
+    LogPrint(BCLog::NET, "peer=%d advertised forbidden service bits (%08x); disconnecting\n", pfrom.GetId(), nServices);
+    pfrom.fDisconnect = true;
+    return;
 }
 ```
 
-In the `addr`/`addrv2` processing path, for each `CAddress` received:
+- Does **not** gate on `pfrom.ExpectServicesFromConn()` (which is `false` for inbound connections), so both inbound and outbound peers are filtered.
+- Only disconnects (`pfrom.fDisconnect = true`); does not call `Discourage()`.
+- Because `-blockunknownservices` is startup-only, toggling it restarts the node and re-evaluates all peers on reconnect.
+
+### 4. `ADDR`/`ADDRV2` filtering (`src/net_processing.cpp`)
+
+Inside the `ADDR`/`ADDRV2` loop, after rate-limiting and **before** `AddAddressKnown()`, `RelayAddress()`, and `m_addrman.Add()`:
 
 ```cpp
-if (m_options.block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
+if (m_opts.block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
     LogPrint(BCLog::NET, "ignoring address %s from peer=%d: contains forbidden service bits (%08x)\n", addr.ToStringAddrPort(), pfrom.GetId(), addr.nServices);
     continue;
 }
 ```
 
-This prevents:
-- The node from storing the address in its `addrman` database.
-- The node from gossiping the address to other peers.
-- Future outbound connection attempts to that address from this node.
+This prevents matching records from being stored in `addrman`, gossiped to other peers, or selected for future outbound connections.
 
-If `addrman` already contains addresses with forbidden bits from before the option was enabled, the existing outbound connection logic will disconnect them during the version handshake when their service bits are discovered.
+> **Note on existing `peers.dat`:** Pre-existing entries in `addrman` are not purged on startup. If `-blockunknownservices=1` is enabled on a node with an already-polluted `peers.dat`, outbound attempts to those addresses will disconnect at `VERSION`, but `GETADDR` responses can still serve legacy entries until they age out or `peers.dat` is cleared.
 
-### 6. Tests
+## Live Mainnet Verification
 
-Functional and unit tests verify that:
-1. Start a node with `-blockunknownservices`.
-2. Connect a mininode that advertises bit 24 (or any bit 24-31).
-3. Assert that the connection is dropped immediately after the version handshake.
-4. Connect a second, honest mininode. Send an `addr`/`addrv2` message from the second mininode containing a third-party address with bit 24 set.
-5. Assert that this third-party address does **not** appear in `getnodeaddresses` RPC results (confirming `addrman` exclusion) and is **not** relayed to the second mininode (confirming gossip suppression).
-6. Connect a whitelisted/noban peer advertising bit 24 and assert that the connection is **not** dropped (whitelist bypass confirmation).
+Observed across synced mainnet nodes (`getpeerinfo`, `getnodeaddresses 0`, and `getrawaddrman`):
 
-Tests also verify that:
-- Starts a node **without** the option (default behavior).
-- Connects a mininode advertising bit 24.
-- Asserts that the connection is **not** dropped, to ensure the default behavior is unchanged.
+- **Zero false positives:** Across all inspected connected peers and `17,000+` raw `addrman` records, no honest Blackcoin More node advertised bits 24–31 (or any other unknown service bit). All honest nodes advertised subsets of known bits `{0, 2, 3, 6, 10, 11}`.
+- **AddrMan hygiene impact:**
+  - Nodes running with `-blockunknownservices=1` maintained **0** bit-24 entries in `addrman` (`0 / 1,387` and `0 / 14,190` raw `addrman` records).
+  - A synced node without `-blockunknownservices` accumulated **694 / 1,688 (41.1%)** bit-24 entries in raw `addrman` — including **64 / 83 (77.1%)** of its `tried` table — even though hardened checkpoint enforcement already prevented those peers from staying connected.
+- **Observed bit-24 masks on mainnet:** `0x01000809` (bits `0, 3, 11, 24`) and `0x01000c0d` (bits `0, 2, 3, 10, 11, 24`).
 
-This ensures the option works as intended, respects whitelists, and does not regress.
+## Planned Test Coverage (Not Yet Implemented)
 
-## Files Likely to Change
-
-| File | Change |
-|---|---|
-| `src/init.cpp` | Register `-blockunknownservices` argument; pass value into `PeerManager` options |
-| `src/net_processing.h` / `src/net_processing.cpp` | Add option field, disconnect logic, and addr-relay filtering |
-| `src/test/...` or `test/functional/...` | Add test coverage for connection drop and addr filtering |
+Unit or functional tests should be added to verify:
+1. With `-blockunknownservices=1`, a peer advertising bit 24 (or any bit in 24–31) is disconnected during the `VERSION` handshake (both inbound and outbound).
+2. With `-blockunknownservices=1`, an `addr`/`addrv2` record carrying bit 24 from an honest peer is excluded from `getnodeaddresses` (`addrman`) and is not relayed.
+3. With `-blockunknownservices=1`, a `noban`/whitelisted peer advertising bit 24 is **not** disconnected.
+4. With default settings (flag omitted), a peer advertising bit 24 is **not** disconnected.
+5. Boundary check: bits `0–23` are permitted; bits `24–31` are rejected.
 
 ## Risks and Mitigations
 
 | Risk | Mitigation |
 |---|---|
-| Honest nodes using bits 24-31 in the future are disconnected | The option is **off by default**. Operators who enable it accept the risk. The flag name and help text should make this clear. |
-| Fork nodes can simply stop advertising bits 24-31 and reconnect | This is expected. The service-bit check is a hygiene layer, not a consensus fix. The real protection remains `bad-unknown-witness-version`. |
-| Unknown service bits are allowed by Bitcoin Core design | We are not changing the protocol. We are offering an opt-in local policy that targets a specific reserved bit range. |
-| Test failures on unusual service-bit combinations | The mask must exactly cover bits 24-31. Tests should cover bits 0-23 allowed, bits 24-31 rejected. |
+| Future honest nodes using bits 24–31 get disconnected | Off by default; flag help text explicitly warns operators. |
+| Incompatible peers clear bits 24–31 to bypass the filter | Expected; this is a P2P hygiene filter, not a consensus defense. Consensus enforcement remains `bad-unknown-witness-version` and checkpoints. |
+| Pre-existing `peers.dat` still serves old bit-24 records on `GETADDR` | Delete `peers.dat` once when first enabling `-blockunknownservices=1` if immediate cleanup is desired. |
 
 ## Relationship to Existing Defenses
 
-This document complements, but does not replace, the existing 28.4.0 defenses:
-
-- **`bad-unknown-witness-version`** in `ContextualCheckBlock`: the primary consensus-level defense.
+- **`bad-unknown-witness-version`** in `ContextualCheckBlock` (`src/validation.cpp`): primary consensus-level defense (Protocol V3.2).
+- **Hardened checkpoints** in `AcceptBlockHeader` (`src/validation.cpp`): disconnects and discourages pre-V3.2 forked peers during header sync.
 - **Mandatory script flags** in mempool policy: prevents relay of non-standard scripts.
-- **`-blockunknownservices`**: an optional P2P hygiene filter.
-
-## Notes
-
-- The observed fork peer (`/Blackcoin:30.1.1/`) also supports `P2P_V2`, which is a normal feature. Only the `UNKNOWN[2^24]` bit is suspicious.
-- Bits 24-31 are reserved in Bitcoin for temporary experiments. The QQfork project appears to be using bit 24 as a private coordination signal.
-- Because service bits are unauthenticated advertisements, any peer can set or clear them. Therefore, P2P-level filtering cannot provide strong security guarantees.
-- Inbound and outbound filtering are both required: a fork node can initiate a connection to us, or we can discover and initiate a connection to a fork node via addr relay.
+- **`-blockunknownservices`**: optional P2P hygiene filter that avoids wasted handshakes and keeps `addrman` and `addr`/`addrv2` gossip clean.
 
 ## Design Decisions
 
 | Decision | Resolution |
 |---|---|
-| Where to define `FORBIDDEN_SERVICE_BITS` | Local to `net_processing.cpp` (not `protocol.h`) |
-| Connection types to filter | All types — inbound, outbound, full-relay, and block-relay |
-| `getpeerinfo` disconnect reason | Not needed; log is sufficient |
-| Evict existing `addrman` entries on startup | No — only filter new `addr`/`addrv2` messages |
+| Where to define `FORBIDDEN_SERVICE_BITS` | Local to `src/net_processing.cpp` (not `src/protocol.h`) |
+| Connection types filtered | All types — inbound, outbound, full-relay, and block-relay (exempting `NoBan`) |
+| `getpeerinfo` disconnect reason | Not needed; `-debug=net` log is sufficient |
+| Evict existing `addrman` entries on startup | No — only filter new `VERSION` handshakes and `addr`/`addrv2` messages |
 | Log level | `LogPrint(BCLog::NET, ...)` — gated behind `-debug=net` |
-| Forbidden bit range | Hardcoded to bits 24-31 |
+| Forbidden bit range | Hardcoded to bits 24–31 (`0xFF000000`) |

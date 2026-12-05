@@ -1,8 +1,8 @@
 # AssumeUTXO in Blackcoin More
 
-> **Status:** Infrastructure inherited and PoS-compatible, not yet activated. One code change required + one operational step.
+> **Status:** **BLOCKED — NOT ready to activate.** Core AssumeUTXO plumbing is inherited, but **two critical PoS code changes are required** before snapshots can work safely: (1) commit, restore, and verify `nStakeModifier` at the snapshot base block, and (2) include `coin.nTime` in `TxOutSer()` so untrusted snapshots cannot tamper with kernel timestamps.
 >
-> **Authored from:** Deep source diff of `blackcoin-more-284` vs `bitcoin-core-284`.
+> **Authored from:** Deep source diff of `blackcoin-more-284` vs `bitcoin-core-284` (reviewed and corrected Dec 2026 against `v28.x-dev`).
 
 ---
 
@@ -22,49 +22,37 @@ The feature has three components:
 IBD is inherently more expensive for Blackcoin than for Bitcoin:
 
 - **Bitcoin (PoW):** Validating a historical block checks the PoW header hash and transaction signatures. No UTXO lookups are needed to validate the consensus mechanism itself.
-- **Blackcoin (PoS):** Validating a historical PoS block requires a **UTXO database lookup** for the Coinstake input to confirm the staker owned the coins and to run the kernel check (`CheckKernel` in `src/pos.cpp`). This is precisely why `CheckBlock` in Blackcoin takes a `Chainstate&` parameter that Bitcoin Core's version does not.
+- **Blackcoin (PoS):** Validating a historical PoS block requires a **UTXO database lookup** for the Coinstake input inside `ConnectBlock` (`CheckProofOfStake` -> `CheckStakeKernelHash` in `src/pos.cpp`) to confirm the staker owned the coins and to verify the kernel against the recursive `nStakeModifier` chain.
 
-With 5.9M+ blocks accumulated over 10 years, new nodes must perform millions of UTXO lookups during IBD. AssumeUTXO bypasses this entirely for new users and stakers.
+With 6.13M+ blocks accumulated over 12+ years, new nodes must perform millions of UTXO lookups during IBD. AssumeUTXO bypasses this for new users and stakers once the PoS blockers below are implemented.
 
 ---
 
 ## 3. Deep Code Diff: Bitcoin Core 284 vs Blackcoin More 284
 
-### 3.1 `src/kernel/chainparams.cpp` — The Core Difference
+### 3.1 `src/kernel/chainparams.cpp` & `AssumeutxoData` — Missing `nStakeModifier` (BLOCKER #1)
 
-This is the **only file that must change** to activate the feature on Mainnet.
+Populating `m_assumeutxo_data` alone is **not sufficient** on PoS.
 
-**Bitcoin Core (bitcoin-core-284):** Multiple snapshots hardcoded for Mainnet, Testnet, and Signet.
+**Why:** In Blackcoin PoS (`src/pos.cpp:98-105`), every block's kernel hash depends on `pindexPrev->nStakeModifier`:
 ```cpp
-// Mainnet – Bitcoin Core
-m_assumeutxo_data = {
-    {
-        .height           = 840000,
-        .hash_serialized  = AssumeutxoHash{uint256{"a2a5521b1b5ab65f67818e5e8eccabb7171a517f9e2382208f77687310768f96"}},
-        .m_chain_tx_count = 1000000000,
-        .blockhash        = uint256{"0000000000000000000320283a032748cef8227873ff4872689bf23f1cda83a5"}
-    },
-};
+uint256 nStakeModifier = pindexPrev->nStakeModifier;
+ss << nStakeModifier << blockFromTime << prevout.hash << prevout.n << nTimeTx;
 ```
+`nStakeModifier` is **not** in the block header — it is computed recursively from every block body (`ConnectBlock`, `src/validation.cpp:2774`). On a fresh node that only synced headers and called `loadtxoutset`, `snapshot_start_block->nStakeModifier` is `0x0000...0000`, so **the very first PoS block after the snapshot (`SNAPSHOT_HEIGHT + 1`) will fail `CheckProofOfStake()` with `stake-check-kernel-failed` (`BLOCK_INVALID_HEADER`) and ban every honest peer.**
 
-**Blackcoin More (blackcoin-more-284):** Empty stubs for all networks.
-```cpp
-// Mainnet – Blackcoin
-m_assumeutxo_data = {
-    // TODO to be specified in a future patch.
-};
+**Required code changes for `nStakeModifier`:**
+1. Add `uint256 stake_modifier` to `AssumeutxoData` (and expose it in `dumptxoutset` / `SnapshotMetadata`).
+2. In `ChainstateManager::ActivateSnapshot()` (`src/validation.cpp:5916-6066`), set `snapshot_start_block->nStakeModifier = expected_stake_modifier` and insert `snapshot_start_block` into `m_blockman.m_dirty_blockindex` so it persists across restarts in `CDiskBlockIndex` (`src/chain.h:444`).
+3. In `ChainstateManager::MaybeCompleteSnapshotValidation()` (`src/validation.cpp:6309-6360`), also verify that background IBD recomputed the exact same `nStakeModifier` at `snapshot_base_height` against `assumeutxo_data.stake_modifier` (note: both chainstates share the same `CBlockIndex*` in `m_block_index`, so IBD connecting `snapshot_base_height` overwrites `pindex->nStakeModifier`).
 
-// Testnet – Blackcoin
-m_assumeutxo_data = {};
-```
-
-**Required change:** Populate `m_assumeutxo_data` for Mainnet after generating and verifying a snapshot. See Section 5.
+**Blackcoin More (`src/kernel/chainparams.cpp`):** Currently empty stubs (`m_assumeutxo_data = {};`) for all networks. Populate only after fixing Blocker #1 and Blocker #2 below.
 
 ---
 
-### 3.2 `src/kernel/coinstats.cpp` — UTXO Hash Encoding (Already Correct)
+### 3.2 `src/kernel/coinstats.cpp` — UTXO Hash Encoding Missing `coin.nTime` (BLOCKER #2 — SECURITY)
 
-The hash committed to in `AssumeutxoData::hash_serialized` is computed by `TxOutSer()`. The encoding uses 2 bits for output-type flags to cover all three output types Blackcoin produces:
+The hash committed to in `AssumeutxoData::hash_serialized` is computed by `TxOutSer()` (`src/kernel/coinstats.cpp:51-60`):
 
 ```cpp
 // Bit 0 = fCoinBase  (PoW coinbase output)
@@ -74,21 +62,11 @@ ss << static_cast<uint32_t>((coin.nHeight << 2) | (coin.fCoinBase ? 1u : 0u) | (
 ss << coin.out;
 ```
 
-This produces three unambiguously distinct code words:
+While the 2-bit flag encoding properly distinguishes regular outputs, PoW coinbases, and PoS coinstakes, **`TxOutSer()` currently omits `coin.nTime`!**
 
-| Output type | fCoinBase | fCoinStake | Code (height=100) |
-|---|---|---|---|
-| Regular transaction | 0 | 0 | `400` |
-| PoW coinbase | 1 | 0 | `401` |
-| PoS coinstake | 0 | 1 | `402` |
+**Security impact:** `Coin::Unserialize()` reads `coin.nTime` directly from the untrusted snapshot file (Section 3.3), and `CheckProofOfStake()` uses `coinPrev.nTime ? coinPrev.nTime : blockFrom->nTime` in the PoS kernel hash (`src/pos.cpp:191`). Because `hash_serialized` does not cover `coin.nTime`, an attacker distributing a modified snapshot file could tamper with `coin.nTime` on any UTXO while still passing the hardcoded `AssumeutxoHash` verification.
 
-**Why this matters per network:**
-
-- **Mainnet:** PoW ended at block `10000` (`nLastPOWBlock = 10000`). Blocks 1–10000 produced PoW coinbase outputs (`fCoinBase=1`). All block rewards from block 10001 onward are PoS coinstake outputs (`fCoinStake=1`). A Mainnet snapshot will contain all three output types, and the hash commitment correctly distinguishes every one.
-
-- **Testnet / Regtest:** Both run hybrid PoW+PoS with `nLastPOWBlock = 0x7fffffff` (effectively unlimited). A Testnet snapshot will have PoW and PoS blocks interleaved throughout. The 2-bit encoding handles this correctly — a PoW coinbase and a PoS coinstake at the same height will hash to different values.
-
-> **IMPORTANT:** This encoding is designed for Blackcoin's own internal requirements. Bitcoin compatibility is irrelevant. **Do not change this encoding** — any modification invalidates all distributed snapshots and breaks the hash comparison that `MaybeCompleteSnapshotValidation` relies on.
+> **REQUIRED FIX BEFORE ACTIVATION:** Include `coin.nTime` in `TxOutSer()` (e.g. `ss << coin.nTime;` or `VARINT(coin.nTime)`), update `coinstatsindex_tests.cpp`, and only generate/hardcode snapshots **after** this change is committed — changing `TxOutSer()` afterward would invalidate all previously distributed snapshots.
 
 ---
 
@@ -161,11 +139,13 @@ for (size_t i = 0; i < coins_per_txid; i++) {
 
 ---
 
-### 3.6 `src/validation.cpp` — `MaybeCompleteSnapshotValidation` (Background Verification)
+### 3.6 `src/validation.cpp` — `MaybeCompleteSnapshotValidation` (Background Verification — Needs `nStakeModifier` Check)
 
-After the IBD chainstate catches up to the snapshot base height, this function computes the UTXO set hash of the fully-validated IBD chainstate and compares it to `AssumeutxoData::hash_serialized`. This is the security-critical step.
+After the IBD chainstate catches up to the snapshot base height, this function computes the UTXO set hash of the fully-validated IBD chainstate and compares it to `AssumeutxoData::hash_serialized`.
 
-Hash computation uses `ComputeUTXOStats` -> `TxOutSer`, which is PoS-aware (encodes `fCoinStake`). The final hash correctly reflects the full Blackcoin UTXO set including coinstake metadata. **No changes needed.**
+**Changes needed:**
+1. Once `TxOutSer()` includes `coin.nTime` (Blocker #2), `ComputeUTXOStats` will authenticate both `fCoinStake` and `coin.nTime`.
+2. Add an explicit check that the background-validated `nStakeModifier` at `snapshot_base_height` matches `AssumeutxoData::stake_modifier` (Blocker #1); otherwise fail snapshot validation and revert to the IBD chainstate.
 
 ---
 
@@ -196,6 +176,7 @@ Blackcoin has four distinct PoS protocol eras activated by **block timestamp**, 
 | **v2** | `> 1407053625` | Aug 2014 | `IsProtocolV2(nTimeBlock)` |
 | **v3** | `> 1444028400` | Oct 2015 | `IsProtocolV3(nTimeBlock)` |
 | **v3.1** | `> 1713938400` | Apr 2024 | `IsProtocolV3_1(nTimeTx)` |
+| **v3.2** | height `6,131,636` | Nov 2026 | `IsProtocolV3_2(nTime)` (hardened checkpoint at `6,132,000`) |
 
 Note: all checks use the **block/tx timestamp**, not the block height. UTXOs from any era can coexist in the UTXO set and be spent in any future block.
 
@@ -343,18 +324,11 @@ Blackcoin explicitly disables pruning. During background IBD, the IBD chainstate
 
 ## 5. What Must Change to Activate AssumeUTXO
 
-### 5.1 Only Required Code Change
+### 5.1 Required Code Changes (All 3 Required Before Activation)
 
-**File:** `src/kernel/chainparams.cpp`, line ~198
-
-Replace:
-```cpp
-m_assumeutxo_data = {
-    // TODO to be specified in a future patch.
-};
-```
-
-With (values filled in after completing Section 5.2):
+1. **`src/kernel/coinstats.cpp` (`TxOutSer`, Blocker #2):** Include `coin.nTime` in the UTXO hash commitment so untrusted snapshot files cannot forge PoS kernel timestamps.
+2. **`src/kernel/chainparams.h`, `src/node/utxo_snapshot.h`, `src/rpc/blockchain.cpp`, `src/validation.cpp` (Blocker #1):** Add `stake_modifier` (`uint256`) to `AssumeutxoData` / `SnapshotMetadata` / `dumptxoutset`, restore `snapshot_start_block->nStakeModifier` and mark it dirty in `ActivateSnapshot()`, and verify it matches the IBD-computed `nStakeModifier` in `MaybeCompleteSnapshotValidation()`.
+3. **`src/kernel/chainparams.cpp` (`m_assumeutxo_data`):** Populate with verified snapshot values (including `.stake_modifier`) after completing Section 5.2:
 ```cpp
 m_assumeutxo_data = {
     {
@@ -362,54 +336,39 @@ m_assumeutxo_data = {
         .hash_serialized  = AssumeutxoHash{uint256{"<TXOUTSET_HASH>"}},
         .m_chain_tx_count = <NCHAINTX>,
         .blockhash        = uint256{"<BASE_HASH>"},
+        .stake_modifier   = uint256{"<STAKE_MODIFIER>"},
     },
 };
 ```
 
-> **CAUTION:** `hash_serialized` is a security-critical commitment. Multiple independent operators must verify the hash matches before it is committed to the source code. A wrong hash either blocks the feature (harmless) or, in an adversarial scenario, could validate an invalid UTXO set (catastrophic).
+> **CAUTION:** Both `hash_serialized` and `stake_modifier` are security-critical commitments. Multiple independent operators must verify they match before committing to `chainparams.cpp`.
 
 ---
 
 ### 5.2 Operational Steps to Generate the Snapshot Data
 
-1. **Run a fully synced Blackcoin Mainnet node** with IBD complete and no ongoing reindex.
+1. **Run a fully synced Blackcoin Mainnet node** on Protocol V3.2 with IBD complete and no ongoing reindex.
 
-2. **Choose a snapshot height** — a round number well past the last hardfork (`5930110`) and at least 2000 blocks behind the current tip.
+2. **Choose a snapshot height** — well past the Protocol V3.2 hardfork (`6,131,636`) and checkpoint (`6,132,000`), and at least 2,000 blocks behind the current tip.
 
 3. **Generate the snapshot:**
    ```bash
-   blackcoin-cli dumptxoutset /path/to/utxo-blk<HEIGHT>.dat
+   blackmore-cli dumptxoutset /path/to/utxo-blk<HEIGHT>.dat
    ```
-   Record all values from the returned JSON:
-   ```json
-   {
-     "coins_written": 12345678,
-     "base_hash":     "00000000000...",
-     "base_height":   6000000,
-     "txoutset_hash": "aabbcc...",
-     "nchaintx":      17000000
-   }
-   ```
+   Record all values from the returned JSON (including `stake_modifier` once Blocker #1 is implemented).
 
-4. **Have 2–3 other trusted operators independently run `dumptxoutset` at the same block height.** All `txoutset_hash` values must match exactly.
+4. **Have 2–3 other trusted operators independently run `dumptxoutset` at the same block height.** All `txoutset_hash` and `stake_modifier` values must match exactly.
 
-5. **Populate `m_assumeutxo_data`** in `chainparams.cpp` with the verified values.
+5. **Populate `m_assumeutxo_data`** in `src/kernel/chainparams.cpp` with the verified values.
 
-6. **Update `chainTxData`** if stale:
-   ```cpp
-   chainTxData = ChainTxData{
-       .nTime    = <BLOCK_TIMESTAMP_AT_SNAPSHOT_HEIGHT>,
-       .tx_count = <NCHAINTX>,
-       .dTxRate  = <ESTIMATED_TX_RATE>,
-   };
-   ```
+6. **Update `chainTxData`** if stale.
 
-7. **Distribute the snapshot file.** The Blackcoin UTXO set is much smaller than Bitcoin's (~1–3 GB vs ~12 GB). Host it on a trusted CDN or IPFS, and link it from the release notes.
+7. **Distribute the snapshot file.** The Blackcoin UTXO set is much smaller than Bitcoin's (~4.6M coins, ~543–700 MiB in RAM cache → ~250–350 MB serialized). Host it on a trusted CDN or IPFS, and link it from the release notes.
 
 8. **Document the user workflow** in the release notes:
    ```bash
    # After downloading the snapshot file:
-   blackcoin-cli loadtxoutset /path/to/utxo-blk<HEIGHT>.dat
+   blackmore-cli loadtxoutset /path/to/utxo-blk<HEIGHT>.dat
    ```
 
 ---
@@ -418,27 +377,24 @@ m_assumeutxo_data = {
 
 | Factor | Value |
 |---|---|
-| Last hardfork | block `5930110` |
-| SegWit activation | block `5805000` |
-| Current `defaultAssumeValid` | block `5930110` |
-| Minimum snapshot height | `>= 6000000` |
-| Recommended buffer before tip | `>= 2000 blocks` |
-
-First recommended snapshot target: **block `6000000`** (when the chain reaches it).
+| Last hardfork (Protocol V3.2) | block `6,131,636` |
+| Hardened V3.2 checkpoint | block `6,132,000` |
+| Minimum snapshot height | `> 6,132,000` (e.g. `6,150,000` or `6,200,000`) |
+| Recommended buffer before tip | `>= 2,000 blocks` |
 
 ---
 
-## 7. Files That Require No Changes
+## 7. File Readiness Matrix
 
 | File | Status | Reason |
 |---|---|---|
-| `src/kernel/coinstats.cpp` | ✅ Ready | Encodes `fCoinStake` in UTXO hash |
+| `src/kernel/coinstats.cpp` (`TxOutSer`) | ❌ **Needs fix (Blocker #2)** | Must include `coin.nTime` in UTXO hash commitment |
+| `src/validation.cpp` (`ActivateSnapshot` / `MaybeCompleteSnapshotValidation`) | ❌ **Needs fix (Blocker #1)** | Must restore + dirty-mark `nStakeModifier` on activation and verify it on background IBD completion |
+| `src/kernel/chainparams.h` / `.cpp` (`AssumeutxoData`) | ❌ **Needs fix (Blocker #1)** | Must add `stake_modifier` field and populate verified post-V3.2 snapshot |
+| `src/rpc/blockchain.cpp` (`dumptxoutset`) / `src/node/utxo_snapshot.h` | ❌ **Needs fix (Blocker #1)** | Expose/record `stake_modifier` for snapshot generation & verification |
 | `src/coins.h` | ✅ Ready | `Coin::Serialize` includes `fCoinStake` and `nTime` |
 | `src/undo.h` | ✅ Ready | `TxInUndoFormatter` serializes `fCoinStake` and `nTime` |
-| `src/validation.cpp` (`PopulateAndValidateSnapshot`) | ✅ Ready | Uses `Coin::Unserialize` — reads all PoS fields |
-| `src/validation.cpp` (`MaybeCompleteSnapshotValidation`) | ✅ Ready | Hash via `ComputeUTXOStats` is PoS-aware |
-| `src/node/utxo_snapshot.h` | ✅ Ready | Network magic prevents cross-chain snapshot loading |
-| `src/rpc/blockchain.cpp` (`dumptxoutset`/`loadtxoutset`) | ✅ Ready | Both RPCs are functional |
+| `src/validation.cpp` (`PopulateAndValidateSnapshot`) | ✅ Ready | Uses `Coin::Unserialize` — reads `fCoinStake` and `nTime` |
 | `src/validation.h` (`Chainstate`) | ✅ Ready | Dual chainstate architecture is in place |
 
 ---
@@ -467,16 +423,8 @@ First recommended snapshot target: **block `6000000`** (when the chain reaches i
 
 ## 9. Summary
 
-AssumeUTXO is **functionally complete** in Blackcoin More 284. The Bitcoin Core infrastructure is correctly inherited and extended with full PoS awareness:
+AssumeUTXO is **NOT yet ready to activate** in Blackcoin More 284. While `Coin` serialization (`fCoinStake` + `nTime`), network magic, and the dual-`Chainstate` infrastructure are in place, **two PoS-specific blockers must be implemented first:**
 
-- `Coin` serialization includes `fCoinStake` and `nTime` — snapshot data is PoS-complete.
-- The UTXO hash commitment includes `fCoinStake` — the hash distinguishes PoS from PoW outputs.
-- Snapshot load/validation handles all Blackcoin-specific fields transparently.
-- Network magic prevents cross-chain snapshot misuse.
-- The dual-`Chainstate` architecture in `ChainstateManager` supports concurrent PoS validation in the background.
-
-**The only actions required to ship this feature:**
-1. Generate a UTXO snapshot at a chosen height using `dumptxoutset`.
-2. Verify the `txoutset_hash` with at least 2 independent operators.
-3. Add one `AssumeutxoData` entry to `src/kernel/chainparams.cpp`.
-4. Distribute the snapshot file alongside the new release.
+1. **`nStakeModifier` support (Blocker #1):** Commit `stake_modifier` in `AssumeutxoData`, restore and dirty-mark `snapshot_start_block->nStakeModifier` in `ActivateSnapshot()`, and verify it against the IBD-computed modifier in `MaybeCompleteSnapshotValidation()` — otherwise `SNAPSHOT_HEIGHT + 1` immediately fails `stake-check-kernel-failed`.
+2. **Authenticate `coin.nTime` in `TxOutSer()` (Blocker #2):** Add `coin.nTime` to `src/kernel/coinstats.cpp` before generating any snapshot so untrusted snapshot files cannot tamper with PoS kernel timestamps.
+3. **Only after #1 and #2 are merged and verified on Testnet:** generate a post-V3.2 Mainnet snapshot (`> 6,132,000`), verify both `txoutset_hash` and `stake_modifier` across 2–3 independent operators, populate `m_assumeutxo_data`, and distribute the snapshot file.
