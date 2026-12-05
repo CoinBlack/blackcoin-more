@@ -1,8 +1,8 @@
-name: build and push docker images
+name: build and push docker images - v26.x
 
 on:
   schedule:
-    - cron: "0 7 * * 1"
+    - cron: "0 10 * * 1"
   workflow_dispatch:
     inputs:
       target_platform:
