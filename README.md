@@ -1,6 +1,6 @@
 Blackcoin More
 =====================================
-[![build](https://github.com/CoinBlack/blackcoin-more/actions/workflows/build.yml/badge.svg?branch=28.x)](https://github.com/CoinBlack/blackcoin-more/actions/workflows/build.yml)
+[![build and push docker images](https://github.com/BlackcoinDev/blackcoin-more/actions/workflows/build_push_docker_images.yml/badge.svg?branch=v28.x-dev)](https://github.com/BlackcoinDev/blackcoin-more/actions/workflows/build_push_docker_images.yml)
 
 https://blackcoinmore.org
 
