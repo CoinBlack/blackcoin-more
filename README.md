@@ -7,7 +7,7 @@ https://blackcoinmore.org
 What is Blackcoin?
 ----------------
 
-Blackcoin is a decentralised digital currency with near-instant transaction speeds and negligible transaction fees built upon Proof of Stake 3.1 (PoSV3, BPoS) as introduced by the Blackcoin development team.
+Blackcoin is a decentralised digital currency with near-instant transaction speeds and negligible transaction fees built upon Proof of Stake 3.2 (PoSV3, BPoS) as introduced by the Blackcoin development team.
 
 What is Blackcoin More?
 ----------------
@@ -48,15 +48,13 @@ lots of money.
 
 Developers are strongly encouraged to write [unit tests](src/test/README.md) for new code, and to
 submit new unit tests for old code. Unit tests can be compiled and run
-(assuming they weren't disabled in configure) with: `make check`. Further details on running
-and extending unit tests can be found in [/src/test/README.md](/src/test/README.md).
+(assuming they weren't disabled in configure) with: `make check`.
 
-There are also [regression and integration tests](/test), written
+There are also [regression and integration tests](test), written
 in Python.
-These tests can be run (if the [test dependencies](/test) are installed) with: `test/functional/test_runner.py`
+These tests can be run (if the [test dependencies](test) are installed) with: `test/functional/test_runner.py`
 
-The CI (Continuous Integration) systems make sure that every pull request is built for Windows, Linux, and macOS,
-and that unit/sanity tests are run automatically.
+GitHub Actions workflows build release binaries for Linux, Windows, and macOS as well as multi-arch Docker images on a regular schedule and via manual workflow dispatch.
 
 ### Manual Quality Assurance (QA) Testing
 
@@ -83,11 +81,10 @@ Pull requests should always be made to this branch (except for critical fixes), 
 The develop branch is considered an unstable branch, as it is constantly updated with new code, and it may contain bugs or unfinished features. It is not guaranteed to work properly on any system.
 
 ### master
-The master branch gets latest updates from the stable branch.
-However, it may contain experimental features and should be used with caution.
+The `master` branch tracks the latest stable release branch.
 
 ### 26.x
 The release branch for Blackcoin More 26.x. It is intended to contain stable and functional code that has been thoroughly tested and reviewed.
 
 ### 28.x
-The release branch for Blackcoin More 28.x. the release which will be become the next stable release. 
+The release branch for Blackcoin More 28.x. It is intended to contain stable and functional code that has been thoroughly tested and reviewed.
