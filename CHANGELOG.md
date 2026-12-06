@@ -2,7 +2,7 @@
 
 ## v28.4.2-pre_20261206 (2026-12-06)
 - Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
-- **Consensus & validation:**
+- **Validation:**
   - Normalized `coin.nTime` to `0` for v2+ transactions in `AddCoins()`, `CCoinsViewMemPool::GetCoin()`, and `PackageAddTransaction()`, and guarded the Protocol V3.2 `bad-tx-time` check in `CheckBlock()` to v1 transactions only
 - **Staking, miner & wallet:**
   - Masked `pblock->nTime` with `nStakeTimestampMask` before `addPackageTxs()` when assembling PoS blocks and reserved `12,000` weight units for the coinstake transaction
@@ -17,7 +17,7 @@
 
 ## v28.4.2-pre_20261205 (2026-12-05)
 - **Checkpoints & chain data:** Updated mainnet (`6132000`) and testnet (`3056000`) checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData` for Protocol V3.2
-- **Consensus & validation:**
+- **Validation:**
   - Enforced hardened checkpoints on cached invalid and new headers in `AcceptBlockHeader()` so peers on pre-V3.2 forks are disconnected and discouraged immediately during header sync
   - Enforced PoW/PoS `nBits` bounds and post-V2 stake timestamp masking in `HasValidProofOfWork()`, and validated PoS/PoW header rules against the block body
   - Fixed `PermittedDifficultyTransition()` to allow single-block PoS difficulty jumps and compact-round `posLimitV2`, eliminating header presync stalls during IBD
