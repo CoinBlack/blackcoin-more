@@ -2,7 +2,7 @@ name: build and push docker images - main
 
 on:
   schedule:
-    - cron: "0 10 * * 1"
+    - cron: "0 7 * * 1"
   workflow_dispatch:
     inputs:
       target_platform:
