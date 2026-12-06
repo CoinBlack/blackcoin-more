@@ -53,6 +53,9 @@ ReadStatus PartiallyDownloadedBlock::InitData(const CBlockHeaderAndShortTxIDs& c
         return READ_STATUS_INVALID;
     if (cmpctblock.shorttxids.size() + cmpctblock.prefilledtxn.size() > MAX_BLOCK_WEIGHT / MIN_SERIALIZABLE_TRANSACTION_WEIGHT)
         return READ_STATUS_INVALID;
+    // Valid canonical DER block signatures are at most 73 bytes (IsValidSignatureEncoding)
+    if (cmpctblock.vchBlockSig.size() > 73)
+        return READ_STATUS_INVALID;
 
     if (!header.IsNull() || !txn_available.empty()) return READ_STATUS_INVALID;
 
@@ -212,8 +215,9 @@ ReadStatus PartiallyDownloadedBlock::FillBlock(CBlock& block, const std::vector<
         // but that is expensive, and CheckBlock caches a block's
         // "checked-status" (in the CBlock?). CBlock should be able to
         // check its own merkle root and cache that check.
-        if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED)
-            return READ_STATUS_FAILED; // Possible Short ID collision
+        if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED ||
+            state.GetRejectReason() == "bad-blk-signature")
+            return READ_STATUS_FAILED; // Possible Short ID collision or mutated vchBlockSig
         return READ_STATUS_CHECKBLOCK_FAILED;
     }
 
