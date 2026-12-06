@@ -62,8 +62,11 @@ FUZZ_TARGET(partially_downloaded_block, .init = initialize_pdb)
 
     // Set of available transactions (mempool or extra_txn)
     std::set<uint16_t> available;
-    // The coinbase is always available
+    // The coinbase is always available (and the coinstake for PoS blocks)
     available.insert(0);
+    if (block->IsProofOfStake()) {
+        available.insert(1);
+    }
 
     std::vector<CTransactionRef> extra_txn;
     for (size_t i = 1; i < block->vtx.size(); ++i) {
