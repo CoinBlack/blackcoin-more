@@ -32,14 +32,15 @@ CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs(const CBlock& block, const 
         for (size_t i = 2; i < block.vtx.size(); i++) {
             shorttxids[i - 2] = GetShortID(block.vtx[i]->GetWitnessHash());
         }
+        header.nFlags = block.nFlags | CBlockIndex::BLOCK_PROOF_OF_STAKE;
     } else {
         prefilledtxn = {{0, block.vtx[0]}};
         shorttxids.resize(block.vtx.size() - 1);
         for (size_t i = 1; i < block.vtx.size(); i++) {
             shorttxids[i - 1] = GetShortID(block.vtx[i]->GetWitnessHash());
         }
+        header.nFlags = block.nFlags;
     }
-    header.nFlags = block.nFlags;
 }
 
 void CBlockHeaderAndShortTxIDs::FillShortTxIDSelector() const {

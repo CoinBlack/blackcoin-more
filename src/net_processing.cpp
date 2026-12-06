@@ -619,7 +619,7 @@ public:
     void ActiveTipChange(const CBlockIndex& new_tip, bool) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
     void BlockConnected(ChainstateRole role, const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexConnected) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex, !m_most_recent_block_mutex);
     void BlockDisconnected(const std::shared_ptr<const CBlock> &block, const CBlockIndex* pindex) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
     void UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockIndex *pindexFork, bool fInitialDownload) override
@@ -2428,16 +2428,37 @@ void PeerManagerImpl::BlockConnected(
     if (role == ChainstateRole::BACKGROUND) {
         return;
     }
-    LOCK(m_tx_download_mutex);
-    m_orphanage.EraseForBlock(*pblock);
+    {
+        LOCK(m_tx_download_mutex);
+        m_orphanage.EraseForBlock(*pblock);
 
-    for (const auto& ptx : pblock->vtx) {
-        RecentConfirmedTransactionsFilter().insert(ptx->GetHash().ToUint256());
-        if (ptx->HasWitness()) {
-            RecentConfirmedTransactionsFilter().insert(ptx->GetWitnessHash().ToUint256());
+        for (const auto& ptx : pblock->vtx) {
+            RecentConfirmedTransactionsFilter().insert(ptx->GetHash().ToUint256());
+            if (ptx->HasWitness()) {
+                RecentConfirmedTransactionsFilter().insert(ptx->GetWitnessHash().ToUint256());
+            }
+            m_txrequest.ForgetTxHash(ptx->GetHash());
+            m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
         }
-        m_txrequest.ForgetTxHash(ptx->GetHash());
-        m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
+    }
+
+    // Blackcoin: populate recent-block caches for validated PoS blocks here rather
+    // than in NewPoWValidBlock() (which is PoW-only because PoS kernels are verified
+    // in ConnectBlock()). Runs before UpdatedBlockTip() wakes SendMessages().
+    if (pblock->IsProofOfStake() && !m_chainman.IsInitialBlockDownload()) {
+        auto pcmpctblock = std::make_shared<const CBlockHeaderAndShortTxIDs>(*pblock, FastRandomContext().rand64());
+        auto most_recent_block_txs = std::make_unique<std::map<uint256, CTransactionRef>>();
+        for (const auto& tx : pblock->vtx) {
+            most_recent_block_txs->emplace(tx->GetHash(), tx);
+            most_recent_block_txs->emplace(tx->GetWitnessHash(), tx);
+        }
+        const uint256 hashBlock{pblock->GetHash()};
+
+        LOCK(m_most_recent_block_mutex);
+        m_most_recent_block_hash = hashBlock;
+        m_most_recent_block = pblock;
+        m_most_recent_compact_block = std::move(pcmpctblock);
+        m_most_recent_block_txs = std::move(most_recent_block_txs);
     }
 }
 
