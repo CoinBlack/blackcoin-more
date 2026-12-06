@@ -168,7 +168,14 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         pblock->nVersion = gArgs.GetIntArg("-blockversion", pblock->nVersion);
     }
 
-    pblock->nTime = GetAdjustedTimeSeconds();
+    pblock->nTime = m_options.pos_block_time ? m_options.pos_block_time : GetAdjustedTimeSeconds();
+    if (pwallet || m_options.pos_block_time) {
+        // Mask PoS block time before selecting mempool txs so v1 txs with
+        // nTime > masked block time cannot be included and fail CheckBlock (bad-tx-time).
+        pblock->nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
+        // Reserve extra block weight headroom for the coinstake tx added after addPackageTxs().
+        nBlockWeight += 12000;
+    }
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
 
     // Decide whether to include witness transactions
@@ -217,7 +224,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         *pfPoSCancel = true;
         pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), true);
         CMutableTransaction txCoinStake;
-        txCoinStake.nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
+        // Reuse the masked block timestamp passed to addPackageTxs() so
+        // coinstake time cannot drift behind selected transactions.
+        txCoinStake.nTime = pblock->nTime;
 
         int64_t nSearchTime = txCoinStake.nTime; // search to current time
 
@@ -253,7 +262,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
 
     // Fill in header
     pblock->hashPrevBlock  = pindexPrev->GetBlockHash();
-    pblock->nTime = std::max(pindexPrev->GetMedianTimePast()+1, GetMaxTransactionTime(pblock));
+    if (!pblock->IsProofOfStake())
+        pblock->nTime = std::max(pindexPrev->GetMedianTimePast()+1, GetMaxTransactionTime(pblock));
     if (!pblock->IsProofOfStake())
         UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
     pblock->nNonce         = 0;

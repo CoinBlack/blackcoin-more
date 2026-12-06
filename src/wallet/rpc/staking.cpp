@@ -316,7 +316,13 @@ static RPCHelpMan checkkernel()
 
     bool fPoSCancel = false;
     int64_t nFees;
-    std::unique_ptr<node::CBlockTemplate> pblocktemplate(BlockAssembler{active_chainstate, &mempool}.CreateNewBlock(CScript(), nullptr, &fPoSCancel, &nFees));
+    BlockAssembler::Options options;
+    // CreateNewBlock() with pwallet == nullptr builds a PoW-shaped template (no coinstake yet);
+    // skip TestBlockValidity so it doesn't fail with reject-pow past nLastPOWBlock on mainnet,
+    // and pass the masked PoS timestamp so addPackageTxs() excludes mid-slot v1 txs and reserves coinstake weight.
+    options.test_block_validity = false;
+    options.pos_block_time = nTime;
+    std::unique_ptr<node::CBlockTemplate> pblocktemplate(BlockAssembler{active_chainstate, &mempool, options}.CreateNewBlock(CScript(), nullptr, &fPoSCancel, &nFees));
     if (!pblocktemplate.get())
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
 

@@ -90,7 +90,17 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
     // Note this will be false if it is a valid Bech32 address for a different network
     bool is_bech32 = (ToLower(str.substr(0, params.Bech32HRP().size())) == params.Bech32HRP());
 
-    if (!is_bech32 && DecodeBase58Check(str, data, 21)) {
+    // Blackcoin: mainnet Base58 prefixes (25 / 85) can produce valid P2PKH/P2SH
+    // addresses starting with [bB]L[kK], colliding case-insensitively with the
+    // "blk" Bech32 HRP (CoinBlack/blackcoin-more#55). Let a valid Base58Check
+    // address take precedence (matching Qtum); valid Bech32/Bech32m addresses
+    // cannot pass DecodeBase58Check(..., 21).
+    const bool is_valid_base58 = DecodeBase58Check(str, data, 21);
+    if (is_bech32 && is_valid_base58) {
+        is_bech32 = false;
+    }
+
+    if (!is_bech32 && is_valid_base58) {
         // base58-encoded Bitcoin addresses.
         // Public-key-hash-addresses have version 0 (or 111 testnet).
         // The data vector contains RIPEMD160(SHA256(pubkey)), where pubkey is the serialized public key.
