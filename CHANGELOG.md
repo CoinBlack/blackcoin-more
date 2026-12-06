@@ -4,6 +4,7 @@
 - Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
 - **Validation:**
   - Normalized `coin.nTime` to `0` for v2+ transactions in `AddCoins()`, `CCoinsViewMemPool::GetCoin()`, and `PackageAddTransaction()`, and guarded the Protocol V3.2 `bad-tx-time` check in `CheckBlock()` to v1 transactions only
+  - Moved pre-checkpoint and max-reorg-depth fork header rejection logs in `AcceptBlockHeader()` and `ContextualCheckBlockHeader()` from unconditional `LogPrintf` to `BCLog::VALIDATION` (with block hash included)
 - **Staking, miner & wallet:**
   - Masked `pblock->nTime` with `nStakeTimestampMask` before `addPackageTxs()` when assembling PoS blocks and reserved `12,000` weight units for the coinstake transaction
   - Fixed `checkkernel` (`createblocktemplate=true`) on mainnet by skipping `TestBlockValidity()` and passing its masked `pos_block_time` into `CreateNewBlock()`
