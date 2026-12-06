@@ -7,6 +7,7 @@
 - Fixed `PermittedDifficultyTransition()` to allow single-block PoS difficulty jumps and compact-round `posLimitV2`, eliminating header presync stalls during IBD
 - Enforced coinbase maturity and minimum fee using block time under Protocol V3.2
 - Removed Pay-to-Anchor (P2A) handling from the script interpreter and solver
+- Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
 - **P2P & networking hardening:**
   - Bounded the header spam filter (`m_service_headers`) memory with TTL and size-cap eviction and fixed `CNodeHeaders::addPoint()` replay reset
   - Scaled block download timeouts (`BLOCK_DOWNLOAD_TIMEOUT_BASE` / `BLOCK_DOWNLOAD_TIMEOUT_PER_PEER`) for 64-second block spacing
