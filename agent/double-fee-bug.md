@@ -59,7 +59,7 @@ The bug was a classic **upstream merge regression** when rebasing Blackcoin More
 
 ### 2.2 Why Consensus Allowed Unlimited Inflation
 
-At the end of `ConnectBlock()` (`src/validation.cpp:2727-2738` in `28.4.1`, `2429-2440` in `26.2.1`):
+At the end of `ConnectBlock()` (`src/validation.cpp:2738-2749` in `28.4.2`, `2440-2451` in `26.2.2`):
 ```cpp
 if (block.IsProofOfStake() && params.GetConsensus().IsProtocolV3(block.GetBlockTime())) {
     const CAmount subsidy = GetBlockSubsidy(pindex->nHeight, params.GetConsensus(), true); // 1.5 BLK
@@ -98,7 +98,7 @@ Verified directly against mainnet via `blackmore-cli` (`txindex` + `coinstatsind
 
 ### Phase 2: Seven Active Double-Fee Inflation Blocks (`2026-11-21` – `2026-11-29`)
 
-Starting at `H=6119547` (1 block after `defaultAssumeValid = 6119546`), the attacker compounded their balance across 7 winning PoS blocks. In every exploit block, the attacker's modified staker placed a huge-fee self-tx sending small change to **`BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g`**, claimed `2×` the fee in the coinstake (to **`BTkBpzBKX2gafuBQjaMuj5tUigAmyBBDVw`**, or **`BK9nPwq2YoDn6r8ypExHvYomzHeQ9N7gG9`** in block `6121851`), and even included the standard `0.30 BLK` dev-fund output (`BKDvboD1...`):
+Starting at `H=6119547` (1 block after `v28.4.1`'s `defaultAssumeValid = 6119546`; updated to `6132000` in `v28.4.2` / `v26.2.2`), the attacker compounded their balance across 7 winning PoS blocks. In every exploit block, the attacker's modified staker placed a huge-fee self-tx sending small change to **`BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g`**, claimed `2×` the fee in the coinstake (to **`BTkBpzBKX2gafuBQjaMuj5tUigAmyBBDVw`**, or **`BK9nPwq2YoDn6r8ypExHvYomzHeQ9N7gG9`** in block `6121851`), and even included the standard `0.30 BLK` dev-fund output (`BKDvboD1...`):
 
 | # | Height | Timestamp (UTC) | Block Hash | Fee-Tx (`change → BNEUbSDg...`) | Coinstake Tx | Stake In (BLK) | Coinstake Out (BLK) | Self-Tx Fee (BLK) | **Net Inflated (BLK)** |
 | :-: | ---: | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: |
@@ -157,7 +157,7 @@ Virtually 100% of the attacker's capital (`~10,331` seed + `33,879` inflated −
 
 ## 5. Remediation: Proof-of-Stake Protocol V3.2 (Active at Block `6,131,097`)
 
-Both **Blackcoin More `26.2.1`** (`src/validation.cpp:2374, 2444`) and **`28.4.1`** (`src/validation.cpp:2671, 2742`, commits `87bf9236c8` / `ddf6c16bfe` and `e5ef59148c`) permanently closed this bug via two independent consensus checks now enforced on mainnet under `IsProtocolV3_2(block.GetBlockTime())` (`block.GetBlockTime() > 1796043600`):
+Both **Blackcoin More `26.2.1+`** (`src/validation.cpp:2385, 2455` in `26.2.2`; commits `9c061979a2`, `fc2ed075c4`, `d71926534a`) and **`28.4.1+`** (`src/validation.cpp:2682, 2753` in `28.4.2`; commits `5062d92893`, `87bf9236c8`, `e5ef59148c`) permanently closed this bug via two independent consensus checks now enforced on mainnet under `IsProtocolV3_2(block.GetBlockTime())` (`block.GetBlockTime() > 1796043600`):
 
 1. **Remove the duplicate fee addition:**
    ```cpp
@@ -179,5 +179,7 @@ Both **Blackcoin More `26.2.1`** (`src/validation.cpp:2374, 2444`) and **`28.4.1
    }
    ```
 
-Because Blackcoin's `GetMedianTimePast()` returns `GetBlockTime()` post-V2 (`src/chain.h:312-316`) and `ContextualCheckBlockHeader()` enforces `block.GetBlockTime() > pindexPrev->GetMedianTimePast()` (`src/validation.cpp:4302`), block timestamps are strictly monotonic—so block **`6,131,097`** (`28612872c6c56b9d0cc5ffa428cd6e698f700c3af8e937bae26a56f281bdea68`, `nTime = 1796043632`, immediately following the final pre-V3.2 block `6,131,096` at `nTime = 1796043600`) permanently locked mainnet into Protocol V3.2 with no MTP lag.
+Because Blackcoin's `GetMedianTimePast()` returns `GetBlockTime()` post-V2 (`src/chain.h:312-316`) and `ContextualCheckBlockHeader()` enforces `block.GetBlockTime() > pindexPrev->GetMedianTimePast()` (`src/validation.cpp:4321` in `28.4.2`, `3990` in `26.2.2`), block timestamps are strictly monotonic—so block **`6,131,097`** (`28612872c6c56b9d0cc5ffa428cd6e698f700c3af8e937bae26a56f281bdea68`, `nTime = 1796043632`, immediately following the final pre-V3.2 block `6,131,096` at `nTime = 1796043600`) permanently locked mainnet into Protocol V3.2 with no MTP lag.
+
+In addition, **`v28.4.2`** and **`v26.2.2`** added a hardened Protocol V3.2 mainnet checkpoint at block **`6,132,000`** (`ee039f515464a3bc12fc539a2591a72dbb48807656fdb4a53a86526bcb3cff70`, along with matching `defaultAssumeValid` and `nMinimumChainWork`) and enforce it directly in `AcceptBlockHeader()` so unupgraded pre-V3.2 fork peers are rejected and disconnected automatically during header sync.
 
