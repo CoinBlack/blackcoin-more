@@ -1,15 +1,31 @@
 # Changelog
 
+## v28.4.2-pre_20261206 (2026-12-06)
+- Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
+- **Consensus & validation:**
+  - Normalized `coin.nTime` to `0` for v2+ transactions in `AddCoins()`, `CCoinsViewMemPool::GetCoin()`, and `PackageAddTransaction()`, and guarded the Protocol V3.2 `bad-tx-time` check in `CheckBlock()` to v1 transactions only
+- **Staking, miner & wallet:**
+  - Masked `pblock->nTime` with `nStakeTimestampMask` before `addPackageTxs()` when assembling PoS blocks and reserved `12,000` weight units for the coinstake transaction
+  - Fixed `checkkernel` (`createblocktemplate=true`) on mainnet by skipping `TestBlockValidity()` and passing its masked `pos_block_time` into `CreateNewBlock()`
+  - Guarded `GetMinFee()` change reduction in `wallet/spend.cpp` against zero, negative, or dust change, and restored the `nDepth < 0` filter in `AvailableCoins()` to exclude conflicted transactions
+- **P2P compact blocks (PoS):**
+  - Populated recent-block caches (`m_most_recent_block`, `m_most_recent_compact_block`, `m_most_recent_block_hash`, `m_most_recent_block_txs`) in `PeerManagerImpl::BlockConnected()` for validated PoS blocks (outside IBD/background chainstates) and guaranteed `BLOCK_PROOF_OF_STAKE` on `CBlockHeaderAndShortTxIDs::header.nFlags`, eliminating redundant `ReadBlockFromDisk()` calls under `cs_main` while keeping `NewPoWValidBlock()` PoW-only
+  - Treated `"bad-blk-signature"` as `READ_STATUS_FAILED` in `PartiallyDownloadedBlock::FillBlock()` so mutated `vchBlockSig` compact blocks fall back to `GETDATA(MSG_BLOCK)`, and capped `cmpctblock.vchBlockSig` at 73 bytes (`READ_STATUS_INVALID`) in `InitData()`
+- **Tests & fuzzing:**
+  - Updated `partially_downloaded_block` fuzz harness to mark index `1` as available for PoS blocks with prefilled coinstakes
+  - Updated `src/test/data/key_io_valid.json` test vectors to Blackcoin Base58 prefixes and Bech32 HRPs
+
 ## v28.4.2-pre_20261205 (2026-12-05)
 - **Checkpoints & chain data:** Updated mainnet (`6132000`) and testnet (`3056000`) checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData` for Protocol V3.2
-- Enforced hardened checkpoints on cached invalid and new headers in `AcceptBlockHeader()` so peers on pre-V3.2 forks are disconnected and discouraged immediately during header sync
-- Enforced PoW/PoS `nBits` bounds and post-V2 stake timestamp masking in `HasValidProofOfWork()`, and validated PoS/PoW header rules against the block body
-- Fixed `PermittedDifficultyTransition()` to allow single-block PoS difficulty jumps and compact-round `posLimitV2`, eliminating header presync stalls during IBD
-- Enforced coinbase maturity and minimum fee using block time under Protocol V3.2
-- Removed Pay-to-Anchor (P2A) handling from the script interpreter and solver
-- Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
+- **Consensus & validation:**
+  - Enforced hardened checkpoints on cached invalid and new headers in `AcceptBlockHeader()` so peers on pre-V3.2 forks are disconnected and discouraged immediately during header sync
+  - Enforced PoW/PoS `nBits` bounds and post-V2 stake timestamp masking in `HasValidProofOfWork()`, and validated PoS/PoW header rules against the block body
+  - Fixed `PermittedDifficultyTransition()` to allow single-block PoS difficulty jumps and compact-round `posLimitV2`, eliminating header presync stalls during IBD
+  - Enforced coinbase maturity and minimum fee using block time under Protocol V3.2
+  - Removed Pay-to-Anchor (P2A) handling from the script interpreter and solver
 - **P2P & networking hardening:**
-  - Bounded the header spam filter (`m_service_headers`) memory with TTL and size-cap eviction and fixed `CNodeHeaders::addPoint()` replay reset
+  - Returned `BLOCK_INVALID_HEADER` on `stake-check-kernel-failed` in `CheckProofOfStake()` to discourage peers relaying invalid PoS kernels
+  - Bounded the header spam filter (`m_service_headers`) memory with TTL and size-cap eviction, capped single-height header repetition (`maxAvg * 2`), and fixed `CNodeHeaders::addPoint()` replay reset
   - Scaled block download timeouts (`BLOCK_DOWNLOAD_TIMEOUT_BASE` / `BLOCK_DOWNLOAD_TIMEOUT_PER_PEER`) for 64-second block spacing
   - Limited `INV` header-sync fan-out to preferred download peers and fast-forwarded stale `HeadersSyncState` presync peers
   - Honored `MAX_MONEY` feefilter during IBD in `MaybeSendFeefilter()`
