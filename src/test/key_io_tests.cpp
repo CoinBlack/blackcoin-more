@@ -146,4 +146,46 @@ BOOST_AUTO_TEST_CASE(key_io_invalid)
     }
 }
 
+// Regression test for CoinBlack/blackcoin-more#55: valid mainnet Base58 P2PKH/P2SH
+// addresses starting with [bB]L[kK] must not be misclassified as Bech32 ("blk" HRP),
+// while valid BIP-173/BIP-350 Bech32/Bech32m addresses (blk1q/blk1p) continue to work.
+BOOST_AUTO_TEST_CASE(key_io_base58_bech32_hrp_collision)
+{
+    SelectParams(ChainType::MAIN);
+
+    // P2SH (version 85) starting with "bLk"
+    const std::string p2sh_addr{"bLkzP6W2Lrv9kMP5JdG7WRrPo52AMvYdWi"};
+    const CTxDestination p2sh_dest = DecodeDestination(p2sh_addr);
+    BOOST_CHECK(IsValidDestination(p2sh_dest));
+    BOOST_CHECK(std::holds_alternative<ScriptHash>(p2sh_dest));
+    BOOST_CHECK_EQUAL(EncodeDestination(p2sh_dest), p2sh_addr);
+    BOOST_CHECK_EQUAL(HexStr(GetScriptForDestination(p2sh_dest)), "a91458143897566fdb5f2e7c67cff03244970d47d0be87");
+
+    // P2PKH (version 25) starting with "BLK"
+    const std::string p2pkh_addr{"BLKZnbdxRAZCUtoPcVjZ6Q8RuS1XSKQtu9"};
+    const CTxDestination p2pkh_dest = DecodeDestination(p2pkh_addr);
+    BOOST_CHECK(IsValidDestination(p2pkh_dest));
+    BOOST_CHECK(std::holds_alternative<PKHash>(p2pkh_dest));
+    BOOST_CHECK_EQUAL(EncodeDestination(p2pkh_dest), p2pkh_addr);
+    BOOST_CHECK_EQUAL(HexStr(GetScriptForDestination(p2pkh_dest)), "76a914ae163346fb3dc882322cb33174e2a73acf6caee388ac");
+
+    // BIP-173 Bech32 v0 (blk1q / BLK1Q) and BIP-350 Bech32m v1 (blk1p / BLK1P) still work
+    const WitnessV0KeyHash wv0{uint160{ParseHex("ae163346fb3dc882322cb33174e2a73acf6caee3")}};
+    const std::string bech32_v0 = EncodeDestination(wv0);
+    BOOST_CHECK(bech32_v0.rfind("blk1q", 0) == 0);
+    BOOST_CHECK(DecodeDestination(bech32_v0) == CTxDestination{wv0});
+    BOOST_CHECK(DecodeDestination(ToUpper(bech32_v0)) == CTxDestination{wv0});
+
+    const WitnessV1Taproot wv1{XOnlyPubKey{uint256::ONE}};
+    const std::string bech32m_v1 = EncodeDestination(wv1);
+    BOOST_CHECK(bech32m_v1.rfind("blk1p", 0) == 0);
+    BOOST_CHECK(DecodeDestination(bech32m_v1) == CTxDestination{wv1});
+    BOOST_CHECK(DecodeDestination(ToUpper(bech32m_v1)) == CTxDestination{wv1});
+
+    // Mixed-case Bech32 must still be rejected per BIP-173
+    std::string mixed_v0 = bech32_v0;
+    mixed_v0[0] = 'B';
+    BOOST_CHECK(!IsValidDestination(DecodeDestination(mixed_v0)));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
