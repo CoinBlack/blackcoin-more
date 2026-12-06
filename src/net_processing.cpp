@@ -595,7 +595,7 @@ public:
 
     /** Overridden from CValidationInterface. */
     void BlockConnected(ChainstateRole role, const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexConnected) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_recent_confirmed_transactions_mutex);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_recent_confirmed_transactions_mutex, !m_most_recent_block_mutex);
     void BlockDisconnected(const std::shared_ptr<const CBlock> &block, const CBlockIndex* pindex) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_recent_confirmed_transactions_mutex);
     void UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockIndex *pindexFork, bool fInitialDownload) override
@@ -2216,6 +2216,25 @@ void PeerManagerImpl::BlockConnected(
             m_txrequest.ForgetTxHash(ptx->GetHash());
             m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
         }
+    }
+
+    // Blackcoin: populate recent-block caches for validated PoS blocks here rather
+    // than in NewPoWValidBlock() (which is PoW-only because PoS kernels are verified
+    // in ConnectBlock()). Runs before UpdatedBlockTip() wakes SendMessages().
+    if (pblock->IsProofOfStake() && !m_chainman.IsInitialBlockDownload()) {
+        auto pcmpctblock = std::make_shared<const CBlockHeaderAndShortTxIDs>(*pblock);
+        auto most_recent_block_txs = std::make_unique<std::map<uint256, CTransactionRef>>();
+        for (const auto& tx : pblock->vtx) {
+            most_recent_block_txs->emplace(tx->GetHash(), tx);
+            most_recent_block_txs->emplace(tx->GetWitnessHash(), tx);
+        }
+        const uint256 hashBlock{pblock->GetHash()};
+
+        LOCK(m_most_recent_block_mutex);
+        m_most_recent_block_hash = hashBlock;
+        m_most_recent_block = pblock;
+        m_most_recent_compact_block = std::move(pcmpctblock);
+        m_most_recent_block_txs = std::move(most_recent_block_txs);
     }
 }
 

@@ -23,7 +23,7 @@ CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs(const CBlock& block) :
     FillShortTxIDSelector();
     //TODO: Use our mempool prior to block acceptance to predictively fill more than just the coinbase
     prefilledtxn[0] = {0, block.vtx[0]};
-    header.nFlags = block.nFlags;
+    header.nFlags = block.IsProofOfStake() ? (block.nFlags | CBlockIndex::BLOCK_PROOF_OF_STAKE) : block.nFlags;
     for (size_t i = 1; i < block.vtx.size(); i++) {
         const CTransaction& tx = *block.vtx[i];
         shorttxids[i - 1] = GetShortID(tx.GetWitnessHash());
@@ -52,6 +52,9 @@ ReadStatus PartiallyDownloadedBlock::InitData(const CBlockHeaderAndShortTxIDs& c
     if (cmpctblock.header.IsNull() || (cmpctblock.shorttxids.empty() && cmpctblock.prefilledtxn.empty()))
         return READ_STATUS_INVALID;
     if (cmpctblock.shorttxids.size() + cmpctblock.prefilledtxn.size() > MAX_BLOCK_WEIGHT / MIN_SERIALIZABLE_TRANSACTION_WEIGHT)
+        return READ_STATUS_INVALID;
+    // Valid canonical DER block signatures are at most 73 bytes (IsValidSignatureEncoding)
+    if (cmpctblock.vchBlockSig.size() > 73)
         return READ_STATUS_INVALID;
 
     if (!header.IsNull() || !txn_available.empty()) return READ_STATUS_INVALID;
@@ -212,8 +215,9 @@ ReadStatus PartiallyDownloadedBlock::FillBlock(CBlock& block, const std::vector<
         // but that is expensive, and CheckBlock caches a block's
         // "checked-status" (in the CBlock?). CBlock should be able to
         // check its own merkle root and cache that check.
-        if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED)
-            return READ_STATUS_FAILED; // Possible Short ID collision
+        if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED ||
+            state.GetRejectReason() == "bad-blk-signature")
+            return READ_STATUS_FAILED; // Possible Short ID collision or mutated vchBlockSig
         return READ_STATUS_CHECKBLOCK_FAILED;
     }
 
