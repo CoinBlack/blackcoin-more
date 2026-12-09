@@ -238,7 +238,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         // Skip staking attempts if search time has not advanced past the current MTP.
         // This avoids wasting CPU on CreateCoinStake and prevents log warning spam.
         if (nSearchTime <= pindexPrev->GetMedianTimePast()) {
-            if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
+            if (pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time) {
                 pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
             }
             pwallet->m_last_coin_stake_search_time = nSearchTime;
@@ -271,7 +271,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
                               pwallet->m_last_coin_stake_search_interval);
                 }
             }
-            if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
+            if (pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time) {
                 pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
             }
             pwallet->m_last_coin_stake_search_time = nSearchTime;
