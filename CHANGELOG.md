@@ -1,5 +1,15 @@
 # Changelog
 
+## v28.4.2-pre_20261209 (2026-12-09)
+- **Validation:**
+  - Moved the wall-clock `FutureDrift` (`+15s` under Protocol V2+, `+10m` pre-V2, `+24h` on regtest) header check out of `CheckBlockHeader()` into `ContextualCheckBlockHeader()` returning `BLOCK_TIME_FUTURE`, preventing honest peer bans on slight clock skew and eliminating `BLOCK_FAILED_VALID` poisoning in `ConnectBlock()` on backward clock steps or `-reindex-chainstate` while keeping the `+15s` cutoff strictly enforced
+  - Clarified the `SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM` comment in `GetBlockScriptFlags()` to document that native 32-byte `v1` (P2TR) spends are governed by `SCRIPT_VERIFY_TAPROOT`
+- **P2P compact blocks (PoS):**
+  - Added a `CheckCanonicalBlockSignature(const CBlock&)` overload and checked it inside `PartiallyDownloadedBlock::FillBlock()` (guarded by `!m_check_block_mock` for fuzz-target compatibility) so compact blocks with high-S or lax-DER `vchBlockSig` return `READ_STATUS_FAILED` and fall back to `GETDATA(MSG_BLOCK)` instead of disconnecting the peer
+- **Script, mempool & policy cleanup:**
+  - Removed the dead `SCRIPT_VERIFY_DERKEY` flag from `src/script/interpreter.h`, `src/validation.cpp`, and `src/policy/policy.h` (hybrid pubkeys remain rejected in mempool via `SCRIPT_VERIFY_STRICTENC`, matching Bitcoin Core, Qtum, and Peercoin)
+  - Removed the unreachable `TRUC_VERSION` zero-fee exemption in `MemPoolAccept::PreChecks()` and leftover `prevScript.IsPayToAnchor()` branch in `IsWitnessStandard()`
+
 ## v28.4.2-pre_20261206 (2026-12-06)
 - Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
 - **Validation:**
