@@ -2448,11 +2448,12 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_TAPROOT;
     }
 
-    // Protocol V3.2: reject spending outputs with upgradable/unknown witness
-    // versions (v > 1, and v1 before Taproot activates). Without this flag the
-    // interpreter treats unknown witness versions as anyone-can-spend. Once
-    // SCRIPT_VERIFY_TAPROOT is active (testnet, regtest, or mainnet after BIP-9
-    // activation), v1 is handled before this flag is checked in interpreter.cpp.
+    // Protocol V3.2: reject spending outputs with unknown/upgradable witness
+    // programs (v > 1, non-32-byte v1, and P2SH-wrapped v1). Without this flag
+    // the interpreter treats them as anyone-can-spend. Note that 32-byte native
+    // v1 (P2TR) matches earlier in VerifyWitnessProgram() (interpreter.cpp) and
+    // is governed solely by SCRIPT_VERIFY_TAPROOT (anyone-can-spend in blocks
+    // until BIP-9 Taproot activates, and enforced once active).
     // Creation of v > 1 outputs is blocked at the same gate in ContextualCheckBlock.
     if (consensusparams.IsProtocolV3_2(block_index.GetBlockTime())) {
         flags |= SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM;
