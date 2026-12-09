@@ -1,71 +1,64 @@
-# P2TR Signing Fix — Missing SCRIPT_VERIFY_TAPROOT
+# P2TR Signing Fix — Missing `SCRIPT_VERIFY_TAPROOT`
 
-**Branch:** v28-SEGWIT
-**Date:** June 26, 2026
-**Status:** COMPLETED. Fixed and verified on regtest. Subsequent fixes: (a) input combining enabled for all kernel types (same-type via `scriptPubKeyKernel`, P2PKH additionally sweeps old P2PK via `combineP2PK`), (b) `staking.cpp:427` `nTimeSmart` replaces `tx->nTime` (always 0 for v2 txs, making the timing guard a no-op — see `transaction.h:233-236`).
+**Branch:** `28.x-blackdoindev` (`v28.4.2`, originally fixed on `v28-SEGWIT`) & `26.x_bdev` (`v26.2.x`, backported `4da383d3f2`)
+**Date:** 2026-06-26 *(reviewed & cross-verified against `v28.4.2`, `v26.2.x`, and Bitcoin Core `28.4` on 2026-12-09)*
+**Status:** ✅ **Shipped & live-verified** on both `v28.4.2` and `v26.2.x`
 
 ---
 
-## 1. The Bug
+## TL;DR (30-Second Overview)
 
-P2TR (Taproot) transactions — both regular sends and staking coinstakes — failed with empty witnesses. The debug log showed:
+- **Symptom:** Taproot (`P2TR`) sends and coinstakes were created with **empty witnesses**, triggering:
+  ```text
+  BUG! PLEASE REPORT THIS! CheckInputScripts failed against latest-block but not STANDARD flags
+  ... non-mandatory-script-verify-flag (Witness program was passed an empty witness)
+  ```
+- **Root cause:** `SCRIPT_VERIFY_TAPROOT` was missing from `STANDARD_SCRIPT_VERIFY_FLAGS` in `src/policy/policy.h`. Without it, `VerifyScript()` treated P2TR as a no-op (`return true`), so the wallet's very first (non-Taproot) `ScriptPubKeyMan` falsely claimed signing succeeded and exited before ever reaching the real Taproot descriptor!
+- **Fix:** Added `SCRIPT_VERIFY_TAPROOT` to `STANDARD_SCRIPT_VERIFY_FLAGS` (standard-only so pre-activation mainnet peers aren't banned) in `v28.4.2` (`policy.h:112`) and backported it to `v26.2.x` (`4da383d3f2`, `policy.h:110`). Also moved `CHECKSEQUENCEVERIFY` and `WITNESS` into `MANDATORY_SCRIPT_VERIFY_FLAGS` in `v28.4.2` (`policy.h:96-97`).
 
-```
-BUG! PLEASE REPORT THIS! CheckInputScripts failed against latest-block but not STANDARD flags
-... non-mandatory-script-verify-flag (Witness program was passed an empty witness)
-```
+---
 
-The transaction passed mempool's `STANDARD_SCRIPT_VERIFY_FLAGS` check (because P2TR was a no-op without `SCRIPT_VERIFY_TAPROOT`) but failed the consensus check (which included `SCRIPT_VERIFY_TAPROOT` on regtest where Taproot is `ALWAYS_ACTIVE`).
+## 1. Why Empty Witnesses Happened (Step-by-Step)
 
-## 2. Root Cause
+When signing an input, `src/script/sign.cpp:572` tests whether the script is already satisfied using `STANDARD_SCRIPT_VERIFY_FLAGS`:
 
-`SCRIPT_VERIFY_TAPROOT` was missing from both `MANDATORY_SCRIPT_VERIFY_FLAGS` and `STANDARD_SCRIPT_VERIFY_FLAGS` in `src/policy/policy.h`. This was an oversight when porting the Bitcoin Core 28.4.0 Taproot code — the signing/sighash/descriptor code was ported correctly, but the policy flags were not updated.
-
-### How the missing flag caused empty witnesses
-
-The signing flow at `sign.cpp:572`:
 ```cpp
 sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
 ```
 
-Inside `VerifyWitnessProgram` (`interpreter.cpp:1920`):
+Inside `VerifyWitnessProgram()` (`src/script/interpreter.cpp:1920-1923`):
+
 ```cpp
-if (witversion == 1) {
+} else if (witversion == 1 && program.size() == WITNESS_V1_TAPROOT_SIZE && !is_p2sh) {
     if (!(flags & SCRIPT_VERIFY_TAPROOT)) return set_success(serror);
-}
+    if (stack.size() == 0) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
 ```
 
-Without `SCRIPT_VERIFY_TAPROOT` in `STANDARD_SCRIPT_VERIFY_FLAGS`:
-1. `VerifyScript` returns `true` without checking the witness — P2TR is anyone-can-spend
-2. `sigdata.complete = solved && true` — empty witness passes
-3. `::SignTransaction` returns true, `input_errors` empty
-4. First `ScriptPubKeyMan` (no P2TR keys) falsely reports success
-5. `CWallet::SignTransaction` exits early — never tries the correct P2TR descriptor
-6. Transaction committed with empty witness; consensus check rejects it
+### The Bug Chain (Before Fix)
+```text
+1. Descriptor wallet loops through its 8 ScriptPubKeyMans (Taproot is #8)
+2. ScriptPubKeyMan #1 has NO P2TR key -> leaves witness EMPTY
+3. sign.cpp:572 runs VerifyScript(..., STANDARD_SCRIPT_VERIFY_FLAGS)
+4. SCRIPT_VERIFY_TAPROOT is missing -> interpreter.cpp:1922 returns TRUE (no-op!)
+5. ScriptPubKeyMan #1 falsely reports "signing complete!" -> loop exits early
+6. Real Taproot ScriptPubKeyMan #8 is NEVER called -> tx submitted with empty witness
+7. Mempool PolicyScriptChecks passes (no TAPROOT flag) -> block script check FAILS -> "BUG! PLEASE REPORT THIS!"
+```
 
-### Why P2WPKH worked but P2TR didn't
+**Why `P2WPKH` worked the whole time:** `SCRIPT_VERIFY_WITNESS` was already in `STANDARD_SCRIPT_VERIFY_FLAGS`, so `P2WPKH` empty witnesses were caught immediately at step 3. Only `P2TR` was affected.
 
-`SCRIPT_VERIFY_WITNESS` was already in `STANDARD_SCRIPT_VERIFY_FLAGS` — so P2WPKH signing was properly verified. Only `SCRIPT_VERIFY_TAPROOT` was missing, affecting P2TR exclusively.
+---
 
-## 3. The Fix
+## 2. The Fix & Why `TAPROOT` Is Standard-Only (Not Mandatory)
 
 In `src/policy/policy.h`:
+- **Added to `MANDATORY_SCRIPT_VERIFY_FLAGS` (`v28.4.2`, `policy.h:96-97`):** `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` (BIP112) and `SCRIPT_VERIFY_WITNESS` (BIP141) — both already active across all networks.
+- **Added to `STANDARD_SCRIPT_VERIFY_FLAGS` only (`v28.4.2:112`, `v26.2.x:110`):** `SCRIPT_VERIFY_TAPROOT` (BIP341/342).
 
-**Added to `MANDATORY_SCRIPT_VERIFY_FLAGS`** (bannable — already active on all networks via existing deployments):
-- `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` (BIP112, active via `DEPLOYMENT_CSV`)
-- `SCRIPT_VERIFY_WITNESS` (BIP141, active via `DEPLOYMENT_SEGWIT`)
+### Why Not `MANDATORY` Yet?
+On **Mainnet**, Taproot began BIP9 signaling in `v28.4.0` and activates around block `~6,165,000` *(Testnet has been active since `2,865,000`; Regtest is `ALWAYS_ACTIVE`)*.
 
-**Added to `STANDARD_SCRIPT_VERIFY_FLAGS` only** (not mandatory — not yet consensus on mainnet):
-- `SCRIPT_VERIFY_TAPROOT` (BIP341/342, active on regtest/testnet but not mainnet)
-
-### Why TAPROOT is standard-only, not mandatory
-
-On mainnet, Taproot activates via BIP9 (signaling starts with next release, late 2026). Before activation:
-- **Consensus**: P2TR is anyone-can-spend (`GetBlockScriptFlags` does NOT add `SCRIPT_VERIFY_TAPROOT` until deployment activates)
-- **Mempool (STANDARD)**: P2TR is verified — invalid P2TR transactions are rejected from mempool
-- **DoS (MANDATORY)**: Peers sending invalid P2TR are NOT banned — treated as `TX_NOT_STANDARD`, not `TX_CONSENSUS`
-
-If `TAPROOT` were in `MANDATORY`, peers would be **banned** for sending invalid P2TR transactions on mainnet where Taproot isn't consensus yet. The two-tier check at `validation.cpp:2230-2242` handles this:
+Before Mainnet activates, `CheckInputScripts()` (`src/validation.cpp:2240-2253`) uses a two-tier check:
 
 ```cpp
 if (flags & STANDARD_NOT_MANDATORY_VERIFY_FLAGS) {
@@ -74,168 +67,69 @@ if (flags & STANDARD_NOT_MANDATORY_VERIFY_FLAGS) {
     if (check2())
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, ...);
 }
-// Falls through to TX_CONSENSUS (bannable) only if mandatory flags fail
+// Only mandatory failures reach TX_CONSENSUS (bannable)
 ```
 
-With `TAPROOT` in STANDARD-only: the re-check (without TAPROOT) passes → returns `TX_NOT_STANDARD` → peer NOT banned.
-
-After mainnet Taproot activation, `TAPROOT` can be moved to `MANDATORY` in a follow-up release to enable banning.
-
-## 4. Verification on Regtest (June 25, 2026)
-
-### P2TR regular send
-- Transaction `efc91de8da...` (height ~1087)
-- Input: P2TR UTXO from `d995670e61:0`
-- Witness: 64-byte Schnorr signature (key-path spend)
-- Mempool: accepted, no "BUG!" error
-- Output: P2TR (`5120c1cafa...`)
-
-### P2WPKH staking
-- Block `f102b54d...` (height 1088)
-- Kernel: P2WPKH (`00148ad2b7...`)
-- Coinstake witness: `[DER sig + 01, compressed pubkey]` — 2 items
-- Block: connected, `state=Valid`
-
-### P2TR staking
-- Block `aaffff37...` (height 1186, 12 confirmations)
-- Kernel: P2TR (`5120a67448...`) — input from `38a942ae6a:0`
-- Coinstake witness: 65-byte Schnorr signature (`aa12fe88...01`, key-path spend with SIGHASH_ALL)
-- OP_RETURN carrier: `034e19fa...` + timestamp `1782421696` in vout[1]
-- Reward outputs: P2TR (`5120a67448...`) in vout[2] and vout[3], 5000.75 BLK each
-- Block signature: ECDSA `304402201dfa...` (via OP_RETURN carrier pubkey)
-- Block: connected, 12 confirmations
-
-Full block JSON:
-```json
-{
-  "hash": "aaffff370c4fbd40d4500c264cb68eb6252af7ace24f05afc4f2af71aa68252b",
-  "confirmations": 12,
-  "height": 1186,
-  "flags": "proof-of-stake",
-  "tx": [
-    {
-      "txid": "5138948bae9995024c732819efeb4756124c02c390e46671414133cc7eedd0c1",
-      "vin": [{ "coinbase": "02a2040101" }]
-    },
-    {
-      "txid": "ac9040b46ac7337be633b9fec21b43c366d192deca744cfcde94ed127969ba90",
-      "vin": [{
-        "txid": "38a942ae6a790fd3e7d93ba0205e00534897abbd8303cfd7c53827ba95617b12",
-        "vout": 0,
-        "scriptSig": { "asm": "", "hex": "" },
-        "txinwitness": ["aa12fe88498f965bb583ee6d90df7b738227b1dad1dcf532ab0f16f8ac78d806e955c7ce85959dbdb57b4456a9af876584fc8ad7fd31be4af54298f3c1c2ee5f01"]
-      }],
-      "vout": [
-        { "value": 0.00000000, "n": 0 },
-        { "value": 0.00000000, "n": 1, "scriptPubKey": {
-            "asm": "OP_RETURN 034e19fa598e0e2d884a46a4021b8254ac47935dcc20663cead7428118152f238d 1782421696",
-            "type": "nulldata"
-        }},
-        { "value": 5000.75000000, "n": 2, "scriptPubKey": {
-            "asm": "1 a6744854b6e3ad5c1ca32eda5ea407d7b6e543cc0be44e8c66540c467a2c37ae",
-            "type": "witness_v1_taproot",
-            "address": "blrt1p5e6ys49kuwk4c89r9md9afq867mw2s7vp0jyarrx2sxyv73vx7hqr5rpa2"
-        }},
-        { "value": 5000.75000000, "n": 3, "scriptPubKey": {
-            "asm": "1 a6744854b6e3ad5c1ca32eda5ea407d7b6e543cc0be44e8c66540c467a2c37ae",
-            "type": "witness_v1_taproot",
-            "address": "blrt1p5e6ys49kuwk4c89r9md9afq867mw2s7vp0jyarrx2sxyv73vx7hqr5rpa2"
-        }}
-      ],
-      "reward": 1.50000000
-    }
-  ],
-  "signature": "304402201dfaff3441f308065a55065b28bba07c72133832ac4323ec31b15bb87cb8870f022058e92d67c62f2c3066732b3da16fade25823be191686b0c01f3dfa3785b0d050"
-}
-```
-
-### Legacy staking (regression check)
-- P2PK and P2PKH staking: unaffected (uses `SCRIPT_VERIFY_NONE` in `CheckProofOfStake`, bypassing all flags)
-- Block signing: unaffected (`CheckBlockSignature` doesn't use script flags — directly calls `CPubKey::Verify`)
-
-## 5. Files Changed
-
-| File | Change |
+| Layer | Effect with `TAPROOT` in `STANDARD` only |
 |---|---|
-| `src/policy/policy.h` | Added `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY`, `SCRIPT_VERIFY_WITNESS` to `MANDATORY_SCRIPT_VERIFY_FLAGS` (SegWit merge gap); added `SCRIPT_VERIFY_TAPROOT` to `STANDARD_SCRIPT_VERIFY_FLAGS` |
-| `src/wallet/staking.cpp` | OP_RETURN carrier implementation + `SignTransaction` return-value check (pre-existing, not part of this fix) |
-| `src/node/miner.cpp` | `SignBlock` OP_RETURN carrier support (pre-existing, not part of this fix) |
+| **Wallet signing** | ✅ `sign.cpp:572` enforces Taproot — real Schnorr witnesses are always created |
+| **Mempool policy** | ✅ Rejects empty-witness / invalid-Schnorr P2TR txs (`TX_NOT_STANDARD`) |
+| **P2P DoS / Banning** | ✅ Peers sending pre-activation invalid P2TR are **NOT banned** |
+| **Post-activation upgrade** | After Mainnet block `~6,165,000`, `SCRIPT_VERIFY_TAPROOT` can be promoted to `MANDATORY` |
 
-## 6. Comparison with Bitcoin Core 28.4.0
+---
 
-| Flag | Blackmore MANDATORY | Bitcoin Core MANDATORY | Blackmore STANDARD | Bitcoin Core STANDARD |
+## 3. Flag Parity: `v28.4.2` vs. `v26.2.x` vs. Bitcoin Core `28.4`
+
+Cross-verified directly against `src/policy/policy.h` in all three repos (updated `2026-12-09`):
+
+| Script Flag | `v28.4.2` (`policy.h:91-118`) | `v26.2.x` (`policy.h:89-116`) | Bitcoin Core `28.4` (`policy.h:89-116`) | Notes |
 |---|---|---|---|---|
-| `SCRIPT_VERIFY_DERKEY` | ✅ | ❌ (doesn't exist) | ✅ (via MANDATORY) | ❌ |
-| `SCRIPT_VERIFY_LOW_S` | ✅ | ❌ | ✅ (via MANDATORY) | ✅ |
-| `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` | ✅ | ✅ | ✅ (via MANDATORY) | ✅ (via MANDATORY) |
-| `SCRIPT_VERIFY_WITNESS` | ✅ | ✅ | ✅ (via MANDATORY) | ✅ (via MANDATORY) |
-| `SCRIPT_VERIFY_TAPROOT` | ❌ | ✅ | ✅ | ✅ (via MANDATORY) |
+| `SCRIPT_VERIFY_DERKEY` | ❌ Removed (`f9cbaf030e`) | ❌ Removed (`f3984f08dc`) | ❌ Does not exist | Dead flag cleaned up Dec 2026 |
+| `SCRIPT_VERIFY_LOW_S` | **MANDATORY** | **MANDATORY** | STANDARD | Blackcoin bans high-S txs |
+| `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` | **MANDATORY** | STANDARD | **MANDATORY** | Active on all networks |
+| `SCRIPT_VERIFY_WITNESS` | **MANDATORY** | STANDARD | **MANDATORY** | Active on all networks |
+| `SCRIPT_VERIFY_TAPROOT` | **STANDARD** | **STANDARD** (`4da383d3f2`) | **MANDATORY** | Standard-only until Mainnet activates |
 
-Key differences:
-- `DERKEY`: Blackcoin-specific flag (bit 31), doesn't exist in Bitcoin Core
-- `LOW_S`: Blackcoin enforces as mandatory (bannable), Bitcoin Core as standard-only (non-bannable)
-- `CHECKSEQUENCEVERIFY` / `WITNESS`: Blackmore matches Bitcoin Core — both in MANDATORY. v28-CORE pre-SegWit base was missing them; the SegWit merge should have added them but didn't, caught and fixed during the P2TR signing fix audit.
-- `TAPROOT`: Blackmore puts in STANDARD-only (not bannable until mainnet activates via BIP9), Bitcoin Core puts in MANDATORY (always bannable, since Taproot is always active on Bitcoin)
+---
 
-## 7. Debug Findings (Summary)
+## 4. Verification Results (Regtest)
 
-Before the fix, `P2TR_DEBUG` logging was temporarily added to `sign.cpp`, `scriptpubkeyman.cpp`, and `wallet.cpp`. The logs revealed:
-1. 8 `ScriptPubKeyMan`s in the descriptor wallet
-2. First 7 did NOT have the P2TR script in `m_map_script_pub_keys`
-3. 8th spk_man found the P2TR script: `tr_trees=1 keys=1 pubkeys=1`
-4. `SignTaproot` succeeded correctly (`CreateSchnorrSig`, 64/65-byte sigs)
-5. Before the fix, the first spk_man falsely "succeeded" because the no-op P2TR verification masked the empty witness
+### Initial Fix Verification (June 25, 2026 — `v28.4.0`)
+- **P2TR regular send (`efc91de8da...`, `H=1087`):** 64-byte Schnorr key-path witness accepted in mempool with zero `"BUG!"` error.
+- **P2WPKH staking (`f102b54d...`, `H=1088`):** 2-item `[DER sig + 01, compressed pubkey]` coinstake witness connected cleanly (`state=Valid`).
+- **P2TR staking (`aaffff37...`, `H=1186`, 12 confirmations):** 65-byte Schnorr (`SIGHASH_ALL`) coinstake witness, `OP_RETURN` SignKey carrier + timestamp in `vout[1]`, split `5000.75 BLK` P2TR outputs in `vout[2]` & `vout[3]`, ECDSA block signature `vchBlockSig`.
 
-All debug logging removed. The only remaining change is `policy.h`.
+### Post-Audit Live Parity Re-Verification (December 9, 2026 — `v28.4.2` & `v26.2.1`)
+- **Empty-witness & invalid 64B Schnorr P2TR spends (`TestBlockValidity.md` Test 2B):** Both `v28.4.2` (`192.168.0.207`) and `v26.2.1` (`192.168.0.208`) rejected identically in `testmempoolaccept` (`non-mandatory-script-verify-flag`) with zero `"BUG! PLEASE REPORT THIS!"` error.
+- **Real P2TR PoS block with BIP-340 Schnorr witness (`TestOlderCommits.md` Test A4):** Accepted on `v28.4.2`, synced cleanly to `v26.2.1`, and `CheckProofOfStake()` (`src/pos.cpp:158-189`, commit `902a3372f2`) rejected corrupted P2TR witnesses on both versions (`stake-verify-signature-failed`).
 
-## 8. libsecp256k1 Build Configuration
+*(Related later staking fixes: bidirectional same-key `P2PK`↔`P2PKH` combining via `combineAlt` in `f8b2f45064`, `nTimeSmart` guard at `staking.cpp:435`, and `v2+` `coin.nTime = 0` normalization in `55768746c0` — see [P2PKMigration.md](P2PKMigration.md).)*
 
-The bundled libsecp256k1 is configured at `configure.ac:1714`:
+---
 
-```
+## 5. `libsecp256k1` Build Configuration Reference
+
+Configured at `configure.ac:1714`:
+```sh
 --disable-shared --with-pic --enable-benchmark=no --enable-module-recovery --disable-module-ecdh
 ```
 
-| Module | Enabled | Purpose | Used by Blackcoin |
-|---|---|---|---|
-| `recovery` | ✅ Yes | ECDSA pubkey recovery (compact signatures) | ✅ `CKey::SignCompact()`, `CPubKey::RecoverCompact()` — used by `signmessagewithprivkey`/`verifymessage` RPC, and documented as a future P2PKH block-signing option (`P2PKMigration.md` §2.1) |
-| `extrakeys` | ✅ Yes | Extra key functions (x-only pubkeys) | ✅ Required by `schnorrsig` module |
-| `schnorrsig` | ✅ Yes | BIP340 Schnorr signatures | ✅ P2TR signing (`CKey::SignSchnorr`), P2TR staking on regtest/testnet |
-| `ellswift` | ✅ Yes | ElligatorSwift-encoded public keys + ECDH | ✅ BIP324 P2P v2 encrypted transport (`ComputeBIP324ECDHSecret` uses `secp256k1_ellswift_xdh`) |
-| `ecdh` | ❌ No | Standard ECDH (`secp256k1_ecdh`) | ❌ Not used — BIP324 uses `ellswift_xdh` instead, which is self-contained in the ellswift module and does not depend on `module_ecdh` |
+| Module | Enabled | Used By Blackcoin |
+|---|---|---|
+| `recovery` | ✅ Yes | `CKey::SignCompact()` / `CPubKey::RecoverCompact()` (`signmessagewithprivkey` / `verifymessage`; historical P2PKH block-signing option in [P2PKMigration.md](P2PKMigration.md) §8) |
+| `extrakeys` | ✅ Yes | X-only pubkeys (required by `schnorrsig`) |
+| `schnorrsig` | ✅ Yes | BIP340 Schnorr signing & verification (`CKey::SignSchnorr`, P2TR sends & staking) |
+| `ellswift` | ✅ Yes | BIP324 P2P v2 encrypted transport (`ComputeBIP324ECDHSecret()` at `src/key.cpp:327` calls `secp256k1_ellswift_xdh()`, self-contained) |
+| `ecdh` | ❌ No | Disabled intentionally (`configure.ac:1714` overrides `src/secp256k1/configure.ac:173`) — `secp256k1_ecdh()` is unused; disabling shrinks binary & attack surface |
 
-### Why `module_ecdh` is disabled
+---
 
-Blackcoin (inherited from Bitcoin Core) uses the **ellswift module** for BIP324 P2P v2 encrypted transport. The ellswift module provides `secp256k1_ellswift_xdh()` — a separate ECDH implementation that works with ElligatorSwift-encoded public keys and includes its own hash function (`secp256k1_ellswift_xdh_hash_function_bip324`). It does not depend on `module_ecdh`.
+## Appendix: Source Code References
 
-The `module_ecdh` provides `secp256k1_ecdh()` — a standard ECDH API that takes raw public keys. Blackcoin never calls this function (zero usage outside the secp256k1 library itself). Disabling it reduces the compiled library size and attack surface.
-
-### Build output example (macOS x86_64)
-
-```
-Build Options:
-  with external callbacks = no
-  with benchmarks         = no
-  with tests              = yes
-  with ctime tests        = no
-  with coverage           = no
-  with examples           = no
-  module ecdh             = no
-  module recovery         = yes
-  module extrakeys        = yes
-  module schnorrsig       = yes
-  module ellswift         = yes
-
-  asm                     = x86_64
-  ecmult window size      = 15
-  ecmult gen table size   = 86 KiB
-```
-
-### Files
-
-- `configure.ac:1714` — `--disable-module-ecdh` flag set explicitly
-- `src/secp256k1/configure.ac:171-173` — `module_ecdh` defaults to `yes` but overridden by the configure.ac line above
-- `src/secp256k1/include/secp256k1_ecdh.h` — standard ECDH API (unused by Blackcoin)
-- `src/secp256k1/include/secp256k1_ellswift.h` — ElligatorSwift ECDH API (used by BIP324)
-- `src/key.cpp` — `ComputeBIP324ECDHSecret()` calls `secp256k1_ellswift_xdh()`, not `secp256k1_ecdh()`
-- `src/bip324.cpp` — BIP324 P2P v2 transport implementation
+- `src/policy/policy.h:91-118` (`262:89-116`) — `MANDATORY_SCRIPT_VERIFY_FLAGS` & `STANDARD_SCRIPT_VERIFY_FLAGS`
+- `src/script/sign.cpp:572` — wallet signing completeness check (`VerifyScript` with `STANDARD_SCRIPT_VERIFY_FLAGS`)
+- `src/script/interpreter.cpp:1920-1923` — `VerifyWitnessProgram()` Taproot `SCRIPT_VERIFY_TAPROOT` gate
+- `src/validation.cpp:2240-2253` — `CheckInputScripts()` two-tier `STANDARD_NOT_MANDATORY_VERIFY_FLAGS` re-check
+- `src/pos.cpp:158-189` — `CheckProofOfStake()` deployment-gated `P2SH | WITNESS | TAPROOT` verification
+- `configure.ac:1714`, `src/secp256k1/configure.ac:173`, `src/key.cpp:327`, `src/bip324.cpp` — `libsecp256k1` module configuration
