@@ -235,7 +235,7 @@ Funded hybrid P2PKH txid=c649451070aa18af... in block=8133bc2ed87a1f8e...
 ```
 - **Verdict:** **CONFIRMED (Real — Dead Flag)** on both `v28.4.2` and `v26.2.1` — mempool rejects hybrid pubkeys via `SCRIPT_VERIFY_STRICTENC`, while blocks accept them because `SCRIPT_VERIFY_DERKEY` is never checked in `interpreter.cpp:225`.
 
-### Source-Verified Rationale & Remediation Options (Decision Pending)
+### Source-Verified Rationale & Remediation Options (✅ Option A Applied & Verified)
 - **Why Blackcoin had it (2014 → 2017):** Pre-2016 OpenSSL verification accepted `0x06`/`0x07` hybrid pubkeys (risking OpenSSL version mismatches and pre-SegWit txid malleability). `v1.2.5` (`3a162d6d`) banned them from day 1, and `13.2` (`2fdd12b2ea`) added `SCRIPT_VERIFY_DERKEY` to stay compatible with `v1.2.5`. Core 22.x (`e843e0c1ea`) accidentally dropped the check from `interpreter.cpp`.
 - **Why it is no longer needed (2026):** Bundled `libsecp256k1` is deterministic, SegWit/Taproot eliminate txid malleability, mempool policy still blocks hybrid keys via `SCRIPT_VERIFY_STRICTENC`, `v1.2.5`/`13.2` compatibility is obsolete under Protocol V3.2, and Bitcoin Core / Qtum / Peercoin all leave this as mempool policy only.
 1. **Option A — Delete the dead flag (recommended; match Bitcoin Core / Qtum / Peercoin):** Remove `SCRIPT_VERIFY_DERKEY` from `src/script/interpreter.h`, `src/validation.cpp`, and `src/policy/policy.h`. Hybrid pubkeys remain rejected in mempool via `SCRIPT_VERIFY_STRICTENC`; zero fork risk vs `v26.2.x`.
@@ -569,18 +569,18 @@ Immature UTXO: ('929fe1c3fdbda6c73f47574c4b0cc9f82b01060611f89bd2b3afed31e0366a6
 ```
 
 **New Finding Discovered Live (`B4_PoS_OPRET_valid_sig`):**
-- **`v26.2` `submitblock` PoS bug (`blackcoin-more-262/src/rpc/mining.cpp:963–968`):** `v26.2` omits `if (block.IsProofOfStake()) block.nFlags |= CBlockIndex::BLOCK_PROOF_OF_STAKE;` (present in `28.4.2` at `src/rpc/mining.cpp:975–977`) and also calls `CheckBlock()` at `966` without `LOCK(cs_main)` (`28.4.2` locks at `980–986`). As a result, `submitblock` on `26.2.1`/`26.2.2` passes `nFlags = 0` to `AcceptBlockHeader()`, treating any PoS block submitted via `submitblock` as PoW and rejecting it with **`high-hash`** (`28.4.2` correctly reaches `bad-diffbits`).
+- **`v26.2` `submitblock` PoS bug (`blackcoin-more-262/src/rpc/mining.cpp:963–968`):** `v26.2` previously omitted `if (block.IsProofOfStake()) block.nFlags |= CBlockIndex::BLOCK_PROOF_OF_STAKE;` (present in `28.4.2` at `src/rpc/mining.cpp:975–977`) and called `CheckBlock()` at `966` without `LOCK(cs_main)` (`28.4.2` locks at `980–986`). As a result, `submitblock` on `26.2.1`/`26.2.2` passed `nFlags = 0` to `AcceptBlockHeader()`, treating any PoS block submitted via `submitblock` as PoW and rejecting it with **`high-hash`** (`28.4.2` correctly reached `bad-diffbits`). *(Fixed via backport of `f39081789c` and live-verified on Regtest — see Post-Fix Live Retest Results below.)*
 - **`B1`, `B2`, `B9` (`CheckCanonicalBlockSignature`):** Confirmed live that `28.4.2` returns `bad-signature-encoding` while `26.2.1` returns `inconclusive` (because `26.2` returns early without setting `state` or invoking `BlockChecked`), and `B2` confirms high-S `vchBlockSig` passes `CheckBlock(..., fCheckSig=false)` and is caught only in `CheckCanonicalBlockSignature()`.
 
 ---
 
-## Summary Checklist
+## Summary Checklist (Pre-Fix Baseline — See Post-Fix Retest Below)
 
 | Test | Finding | Network / Method | `28.4.2` Result | `26.2.1` (`26.2.x`) Result | Verdict (`REAL` / `FALSE ALARM`) |
 |---|---|---|---|---|---|
 | **1A** | `FutureDrift` inside `CheckBlockHeader()` (`BLOCK_INVALID_HEADER` peer ban + masks `MAX_FUTURE_BLOCK_TIME`) | Live Mainnet + Testnet + Regtest (`submitheader` + PoS P2P) | RPC: `bad-diffbits` / `time-too-new`; P2P PoS (`+17s` test / `+86423s` regtest): **disconnected (`Misbehaving`)** | RPC: `bad-diffbits` / `time-too-new`; P2P PoS (`+17s` test / `+86423s` regtest): **disconnected (`Misbehaving`)** | **CONFIRMED (Real — 3-network parity)** |
 | **1B** | `FutureDrift` `BLOCK_FAILED_VALID` poisoning in `ConnectBlock` | Live Regtest (`setmocktime` + `invalidateblock`/`reconsiderblock`) | Block `B` (`H=16`) stuck `"status": "invalid"` after clock restore until manual `reconsiderblock` | Block `B` (`H=16`) stuck `"status": "invalid"` after clock restore until manual `reconsiderblock` | **CONFIRMED (Real)** |
-| **2** | Dead `SCRIPT_VERIFY_DERKEY` (hybrid pubkey in block) | Live Regtest (`testmempoolaccept` + `generateblock`/`submitblock`) | Mempool rejects (`STRICTENC`); **block `0b861488...` ACCEPTED (`H=18`)** | Mempool rejects (`STRICTENC`); **block `0b861488...` ACCEPTED (`H=18`)** | **CONFIRMED (Real — Dead Flag)** *(Option A cleanup recommended)* |
+| **2** | Dead `SCRIPT_VERIFY_DERKEY` (hybrid pubkey in block) | Live Regtest (`testmempoolaccept` + `generateblock`/`submitblock`) | Mempool rejects (`STRICTENC`); **block `0b861488...` ACCEPTED (`H=18`)** | Mempool rejects (`STRICTENC`); **block `0b861488...` ACCEPTED (`H=18`)** | **CONFIRMED (Real — Dead Flag)** *(Option A applied & verified)* |
 | **3A** | Pre-Taproot 32B `v1` (P2TR) anyone-can-spend in block | Live Mainnet (`V4`) + Live Pre-Taproot Regtest (`-vbparams=taproot:1999999999:2000000000`, `taproot.active=False`) | Mempool rejects empty-wit (`Witness program was passed an empty witness`); **block `f0491b95...` (`H=14`) ACCEPTED empty-wit theft!** | **Mempool ACCEPTED empty-wit theft (`allowed=True`)** (`policy.h` omits `SCRIPT_VERIFY_TAPROOT`) **AND block `f0491b95...` (`H=14`) ACCEPTED!** | **CONFIRMED (Real) + NEW `v26.2` pre-Taproot mempool gap!** *(closes at Mainnet Taproot `~6,165,000`)* |
 | **3B** | Post-Taproot 32B `v1` rejected with empty witness | Live Regtest (`taproot=True`) | Mempool & `generateblock` **REJECTED** (`block-validation-failed`) | Mempool & `generateblock` **REJECTED** (`block-validation-failed`) | **CONFIRMED SAFE** |
 | **3C** | Non-32B `v1` creatable & unspendable | Live Regtest (`generateblock`/`submitblock`) | Create `b81c3013...` **ACCEPTED**; spend **REJECTED** (`block-validation-failed`) | Create `b81c3013...` **ACCEPTED**; spend **REJECTED** (`block-validation-failed`) | **CONFIRMED (Real)** |
@@ -590,3 +590,67 @@ Immature UTXO: ('929fe1c3fdbda6c73f47574c4b0cc9f82b01060611f89bd2b3afed31e0366a6
 | **6** | Pre-V3.2 `v1` UTXO `coin.nTime > masked_block_time` | Regtest (theoretical pre-V3.2 edge case) | Pending (optional) | Pending (optional) | Pending (theoretical) |
 | **7** | `TRUC_VERSION` v3 zero-fee dead code check | Live Mainnet + Testnet + Regtest (`testmempoolaccept` `V2`/`V3`) | `allowed: false` (`version`) | `allowed: false` (`version`) | **CONFIRMED (Harmless / Dead Code — 3-network parity)** |
 | **8** | `28.4.2` vs `26.2.1` parity (tx + PoS/PoW `submitblock`) | Live Mainnet + Testnet + Regtest (28/28 tx + 30 `submitblock` + real PoS block `9f4bcdef...`) | 28/28 tx match; real PoS `submitblock` **ACCEPTED (`H=21`)** | 28/28 tx match; real PoS `submitblock` **REJECTED (`high-hash`, `H=20`)** | **28/28 tx MATCH; `v26.2` `submitblock` PoS bug CONFIRMED across all 3 networks!** |
+
+---
+
+## Final Findings & Fix Status Scorecard (100% PoS V3.2 Compatible)
+
+Prioritized summary after full cross-verification against `v28.4.2`, `v26.2.x`, `v13.2`, `v1.2.5`, Bitcoin Core `28.4`, Qtum, and Peercoin, plus live verification across **Mainnet, Testnet, and Regtest**.
+
+### Confirmed Real Bugs & `v26.2.x` Backports
+
+1. **[HIGH — `v28.4.2` & `v26.2.x`] `FutureDrift` (+15s) inside `CheckBlockHeader()`** (`src/validation.cpp:4340` / `262:3999`, Tests 1A & 1B)
+   - **Impact:** Previously banned honest peers on >15s clock skew (`BLOCK_INVALID_HEADER` instead of `BLOCK_TIME_FUTURE`), masked `MAX_FUTURE_BLOCK_TIME` (+10m), and permanently poisoned valid blocks (`BLOCK_FAILED_VALID`) in `ConnectBlock()` after a backward clock step or `-reindex-chainstate`.
+   - **Cross-check:** Bitcoin Core (`3911, 4202`), Qtum (`5532, 5884–5887`), and Peercoin (`3315, 3604–3606`) keep `CheckBlockHeader()` free of wall-clock checks and return `BLOCK_TIME_FUTURE` in `ContextualCheckBlockHeader()`.
+   - **PoS V3.2 Compatibility:** ✅ 100% compatible. **Status:** ✅ Fixed & live-verified (2026-12-09) in both `v28.4.2` and `v26.2.x` (moved `FutureDrift()` from `CheckBlockHeader()` into `ContextualCheckBlockHeader()` returning `BLOCK_TIME_FUTURE`).
+
+2. **[MEDIUM — `v26.2.x` ONLY] `v26.2.x` Parity & Taproot Backports (all 5 fixed):**
+   - **`submitblock` PoS bug** (`blackcoin-more-262/src/rpc/mining.cpp:963–980`): set `BLOCK_PROOF_OF_STAKE` and hold `LOCK(cs_main)` around `CheckBlock()` (backported `f39081789c`). **Status:** ✅ Fixed & live-verified (2026-12-09).
+   - **`STANDARD_SCRIPT_VERIFY_FLAGS` Taproot gap** (`blackcoin-more-262/src/policy/policy.h:111`): added `SCRIPT_VERIFY_TAPROOT` (closes pre-Taproot empty-witness mempool gap AND post-Taproot `Assume(false)` / `"BUG! PLEASE REPORT THIS!"` at `262/src/validation.cpp:1092–1093`). **Status:** ✅ Fixed & live-verified (2026-12-09).
+   - **`checkkernel` Taproot crash / 12B buffer overflow** (`blackcoin-more-262/src/wallet/rpc/staking.cpp:344–359`): backported `c3bf683b7e` (`LEGACY`/`BECH32` derivation + 20-byte key hash check). **Status:** ✅ Fixed.
+   - **`CreateCoinStake()` `SignTransaction()` return check** (`blackcoin-more-262/src/wallet/staking.cpp:497–502`): log per-input signing errors and abort on failure instead of staking an unsigned coinstake. **Status:** ✅ Fixed.
+   - **`IsWitnessStandard()` Peercoin 100 kB witness cap** (`blackcoin-more-262/src/policy/policy.h:48–49`, `policy.cpp:298–304`): removed `MAX_STANDARD_WITNESS_SIZE` to match `v28.4.2` and Bitcoin Core for large Tapscript witnesses. **Status:** ✅ Fixed & live-verified (2026-12-09 — 105 kB Tapscript accepted).
+   - *(Intentionally kept in `v26.2.x`: `getnewaddress "" "bech32m"` remains blocked in `addresses.cpp:60` so Taproot wallet users upgrade to `v28.4.2`.)*
+   - **PoS V3.2 Compatibility:** ✅ 100% compatible (all RPC / mempool / wallet parity with `v28.4.2`).
+
+3. **[LOW — `v28.4.2` & `v26.2.x`] Compact-block high-S `vchBlockSig` peer ban** (`src/net_processing.cpp:1929, 4040`, `src/blockencodings.cpp:240–242` / `262:224–226`, Test 4)
+   - **Impact:** High-S `cmpctblock` passed `FillBlock()` (`CheckBlock()`), then disconnected the peer in `ProcessBlock()` with no `GETDATA(MSG_BLOCK)` fallback (exact same block with low-S was accepted).
+   - **PoS V3.2 Compatibility:** ✅ 100% compatible (P2P relay only). **Status:** ✅ Fixed & live-verified (2026-12-09) in both `v28.4.2` and `v26.2.x` (`CheckCanonicalBlockSignature(const CBlock&)` check added in `PartiallyDownloadedBlock::FillBlock()`, guarded by `!m_check_block_mock` for fuzz-target compatibility).
+
+### Confirmed Quirks & Code Cleanup
+
+4. **[MEDIUM — Self-Closing at Mainnet `~6,165,000`] Pre-Taproot `v1` (P2TR) & Non-32B `v1`** (`src/validation.cpp:2451–2459`, `src/script/interpreter.cpp:1920–1969`, Tests 3A–3D)
+   - Native 32B `v1` (`blk1p...`) is anyone-can-spend in blocks until Taproot activates (Test 3A; closes automatically at `~6,165,000`, verified safe in Test 3B). Non-32B `v1` (`OP_1 <2B>`) is creatable in blocks and permanently unspendable (Test 3C). Unknown `v > 1` (`v16`) is blocked (`bad-unknown-witness-version`, Test 3D).
+   - **Status:** ✅ Misleading comment fixed in both `v28.4.2` (`validation.cpp:2451–2457`) and `v26.2.x` (`validation.cpp:2153–2159`).
+
+5. **[CLEANUP — `v28.4.2` & `v26.2.x`] Dead `SCRIPT_VERIFY_DERKEY` flag** (`src/script/interpreter.h`, `src/validation.cpp`, `src/policy/policy.h`, Test 2)
+   - Hybrid pubkeys (`0x06`/`0x07`) are blocked in mempool (`STRICTENC`) and accepted in blocks since Core 22.x (`e843e0c1ea`) dropped the check from `interpreter.cpp`.
+   - **PoS V3.2 Compatibility:** ✅ 100% compatible (zero behavior change). **Status:** ✅ Fixed & live-verified (2026-12-09 — Option A applied in both `v28.4.2` and `v26.2.x`, deleting dead `SCRIPT_VERIFY_DERKEY` from `interpreter.h`, `validation.cpp`, and `policy.h`, aligning with Bitcoin Core, Qtum, and Peercoin).
+
+6. **[CLEANUP — `v28.4.2`] Harmless Core 28.0 / merge leftovers:**
+   - **Status:** ✅ Removed & live-verified (2026-12-09): dead `TRUC_VERSION` zero-fee exemption (`src/validation.cpp:971`, Test 7) and leftover `prevScript.IsPayToAnchor()` (`src/policy/policy.cpp:233`).
+   - **Kept intentionally:** Explicit `// Blackcoin: Minimum fee check` (`GetMinFee`) in `MemPoolAccept::PreChecks()` (`validation.cpp:924–927` / `262:834–837`) kept in both branches for defense-in-depth and cross-version parity.
+
+### Cleared / Verified Safe (False Alarms & Intentional Upstream Behavior)
+
+- **Default Testnet/Regtest `v > 1` mempool gap (Test 5):** **DISPROVED** — `DEFAULT_ACCEPT_NON_STD_TXN = false`, so all 3 networks reject `v16` in mempool (`scriptpubkey`) unless `-acceptnonstdtxn=1` is explicitly passed.
+- **Transaction rule parity (`v28.4.2` vs `v26.2.1`):** **28/28 exact match** across Mainnet, Testnet, and Regtest (Test 8A).
+- **Upstream design patterns verified intentional (not bugs):** PoS skipping `TestBlockValidity` in `CreateNewBlock` (Qtum), `CheckCanonicalBlockSignature` outside `CheckBlock` (Qtum), `ContextualCheckBlock` skipped on `-reindex-chainstate` (Bitcoin/Qtum), `CheckProofOfStake` returning `BLOCK_INVALID_HEADER` (Qtum), and coinbase/coinstake `nTime` fallback (Peercoin).
+
+---
+
+## Post-Fix Live Retest Results (2026-12-09 — Mainnet, Testnet & Regtest)
+
+Re-tested live against patched **`192.168.0.207`** (`/Blackcoin More:28.4.2/`) and **`192.168.0.208`** (`/Blackcoin More:26.2.1/`) across all three networks (Mainnet `H=6,142,876`, Testnet `H=3,067,497`, Regtest `H=14→19`). Every fix passed with 100% cross-version parity:
+
+| Test | What Was Verified Live | `192.168.0.207` (`v28.4.2`) | `192.168.0.208` (`v26.2.1`) | Result |
+|---|---|---|---|---|
+| **1A (`FutureDrift` P2P PoS header)** | Mainnet (`+33s`/`+46s`), Testnet (`+43s`/`+40s`), Regtest (`+86428s`/`+86426s`) with exact next PoS `nBits` | Rejected from index (`True`), peer NOT banned (`got_pong=True`, `tcp_closed=False`) across all 3 networks | Rejected from index (`True`), peer NOT banned (`got_pong=True`, `tcp_closed=False`) across all 3 networks | **✅ PASS (6/6)** |
+| **1A Negative Control** | Regtest P2P PoS header with wrong `nBits=0x1d00ffff` (`BLOCK_INVALID_HEADER`) | Disconnected (`tcp_closed=True`, `got_pong=False`) | Disconnected (`tcp_closed=True`, `got_pong=False`) | **✅ PASS** |
+| **1B (`FutureDrift` `ConnectBlock`)** | Regtest fresh block `B` (`H=15`, `df297ed8...`): `invalidateblock` → `setmocktime(B - 90000s)` → `reconsiderblock` | Reconnected immediately (`H=15`, `status=active`, zero poisoning) | Reconnected immediately (`H=15`, `status=active`, zero poisoning) | **✅ PASS (2/2)** |
+| **2A (`v26.2` `submitblock` PoS)** | Real valid low-S PoS block (`H=16`, `a39eb0f8...`) submitted directly to `v26.2.1` first | Synced cleanly (`H=16`) | `submitblock` → `result: None` (**ACCEPTED**, `H=16`) | **✅ PASS** |
+| **4 (Compact-block high-S fallback)** | Real valid PoS block (`H=17`, `f1a6393e...`) with high-S `vchBlockSig` via P2P `cmpctblock`, followed by low-S control | High-S: `got_getdata=True`, `got_pong=True`, `tcp_closed=False`; low-S control accepted (`H=17`) | High-S: `got_getdata=True`, `got_pong=True`, `tcp_closed=False`; low-S control synced (`H=17`) | **✅ PASS (2/2)** |
+| **2B (`v26.2` `SCRIPT_VERIFY_TAPROOT` mempool)** | Regtest P2TR (`b7a203bf...`, `H=18`): empty-witness & invalid 64B Schnorr spends via `testmempoolaccept` | Both rejected cleanly (`Witness program was passed an empty witness` / `Invalid Schnorr signature`) | Exact same rejections (no `allowed=True`, no `Assume(false)` / `BUG!`) | **✅ PASS (2/2)** |
+| **2C (`v26.2` >100 kB witness cap removed)** | Regtest valid 105,634-byte Tapscript envelope (`52ea651d...`, `vsize=26504`, `0.05 BLK` fee) via `testmempoolaccept` | `allowed=True` | `allowed=True` (old Peercoin 100 kB cap gone!) | **✅ PASS (2/2)** |
+| **5 (`SCRIPT_VERIFY_DERKEY` cleanup)** | Regtest hybrid `0x06` pubkey spend via `testmempoolaccept` | Rejected (`STRICTENC`: `Public key is neither compressed or uncompressed`) | Exact same rejection | **✅ PASS** |
+| **6 (`GetMinFee` kept & `TRUC`/`v16` parity)** | Zero-fee tx (Regtest) + `v3` TRUC & `v16` outputs (Mainnet, Testnet, Regtest) | `bad-txns-fee-not-enough` / `version` / `scriptpubkey` | Exact match across all 3 networks | **✅ PASS** |
