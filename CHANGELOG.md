@@ -9,6 +9,8 @@
 - **Script, mempool & policy cleanup:**
   - Removed the dead `SCRIPT_VERIFY_DERKEY` flag from `src/script/interpreter.h`, `src/validation.cpp`, and `src/policy/policy.h` (hybrid pubkeys remain rejected in mempool via `SCRIPT_VERIFY_STRICTENC`, matching Bitcoin Core, Qtum, and Peercoin)
   - Removed the unreachable `TRUC_VERSION` zero-fee exemption in `MemPoolAccept::PreChecks()` and leftover `prevScript.IsPayToAnchor()` branch in `IsWitnessStandard()`
+- **Staking:**
+  - Guarded `m_last_coin_stake_search_interval` updates in `CreateNewBlock()` against uninitialized `m_last_coin_stake_search_time == 0`, preventing `getstakinginfo`'s `search-interval` from reporting a raw Unix timestamp on a newly loaded wallet's first stake tick
 
 ## v28.4.2-pre_20261206 (2026-12-06)
 - Fixed `DecodeDestination()` rejecting valid mainnet Base58 P2PKH/P2SH addresses starting with `[bB]L[kK]` due to case-insensitive collision with the `"blk"` Bech32 HRP (`CoinBlack/blackcoin-more#55`)
