@@ -4513,24 +4513,29 @@ bool TestBlockValidity(BlockValidationState& state,
     return true;
 }
 
-bool IsCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock, bool checkLowS)
+bool IsCanonicalBlockSignature(const CBlock& block, bool checkLowS)
 {
-    if (pblock->IsProofOfWork()) {
-        return pblock->vchBlockSig.empty();
+    if (block.IsProofOfWork()) {
+        return block.vchBlockSig.empty();
     }
 
-    return checkLowS ? IsLowDERSignature(pblock->vchBlockSig, nullptr, false) : IsDERSignature(pblock->vchBlockSig, nullptr, false);
+    return checkLowS ? IsLowDERSignature(block.vchBlockSig, nullptr, false) : IsDERSignature(block.vchBlockSig, nullptr, false);
+}
+
+bool CheckCanonicalBlockSignature(const CBlock& block)
+{
+    // Check block signature encoding
+    bool ret = IsCanonicalBlockSignature(block, false);
+
+    // Check block signature encoding (low-s)
+    if (ret) ret = IsCanonicalBlockSignature(block, true);
+
+    return ret;
 }
 
 bool CheckCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock)
 {
-    // Check block signature encoding
-    bool ret = IsCanonicalBlockSignature(pblock, false);
-
-    // Check block signature encoding (low-s)
-    if (ret) ret = IsCanonicalBlockSignature(pblock, true);
-
-    return ret;
+    return CheckCanonicalBlockSignature(*pblock);
 }
 
 // Blackcoin
