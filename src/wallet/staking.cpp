@@ -388,23 +388,33 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
     if (nCredit == 0 || nCredit > nAllowedBalance)
         return false;
 
-    // Build the legacy P2PK script from the carrier pubkey so old P2PK reward
-    // UTXOs can still be swept into coinstakes via input combining. Old P2PK
-    // rewards minted before the OP_RETURN carrier change have a different
-    // scriptPubKey than the current kernel (which may be P2PKH/P2WPKH/P2TR),
-    // so matching scriptPubKeyKernel alone would miss them.
-    // P2PK sweep applies only to PUBKEYHASH kernels (the type that historically
-    // produced P2PK rewards).
-    CScript scriptPubKeyP2PK = CScript() << ToByteVector(minterPubKey) << OP_CHECKSIG;
-    bool combineP2PK = (whichType == TxoutType::PUBKEYHASH);
+    // Allow bidirectional combining between a P2PKH kernel and legacy P2PK
+    // rewards belonging to the SAME key (not the OP_RETURN SignKey), so old
+    // P2PK dust for that address is swept into the P2PKH reward output.
+    CScript scriptPubKeyAlt;
+    bool combineAlt = false;
+    if (whichType == TxoutType::PUBKEYHASH) {
+        std::vector<valtype> vKernelSolutions;
+        if (Solver(scriptPubKeyKernel, vKernelSolutions) == TxoutType::PUBKEYHASH && !vKernelSolutions.empty()) {
+            std::unique_ptr<SigningProvider> kernelProvider = wallet.GetSolvingProvider(scriptPubKeyKernel);
+            CPubKey kernelPubKey;
+            if (kernelProvider && kernelProvider->GetPubKey(CKeyID(uint160(vKernelSolutions[0])), kernelPubKey)) {
+                scriptPubKeyAlt = CScript() << ToByteVector(kernelPubKey) << OP_CHECKSIG;
+                combineAlt = true;
+            }
+        }
+    } else if (whichType == TxoutType::PUBKEY) {
+        scriptPubKeyAlt = scriptPubKeyOut; // upgraded P2PKH for the same key
+        combineAlt = true;
+    }
 
     for (const std::pair<const CWalletTx*, unsigned int> &pcoin : setCoins)
     {
         // Attempt to add more inputs. Only add coins whose script matches the
-        // current kernel script (same-type combining), or for P2PKH kernels
-        // additionally match legacy P2PK rewards derived from the same SignKey.
+        // current kernel script (same-type combining), or for P2PK/P2PKH
+        // kernels additionally match the counterpart legacy script of the same key.
         if (txNew.vout.size() == 3 && (pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyKernel
-            || (combineP2PK && pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyP2PK))
+            || (combineAlt && pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyAlt))
             && COutPoint(pcoin.first->GetHash(), pcoin.second) != txNew.vin[0].prevout)
         {
             // Stop adding more inputs if already too many inputs
@@ -419,11 +429,9 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
             // Do not add additional significant input
             if (pcoin.first->tx->vout[pcoin.second].nValue >= GetStakeCombineThreshold())
                 continue;
-            // Do not add input with timestamp later than coinstake (bad-txns-time-earlier-than-input)
-            // Use nTimeSmart (block time for confirmed txs) not tx->nTime, which is 0 for v2
-            // transactions since nTime is not serialized for version >= 2 (see transaction.h:233-236).
-            // The consensus check in tx_verify.cpp:191 uses coin.nTime, which for v2 txs equals
-            // the block header time (coins.cpp:129), matching nTimeSmart for confirmed coinstakes.
+            // Do not add input with timestamp later than coinstake (bad-txns-time-earlier-than-input).
+            // Use nTimeSmart (block time for confirmed txs) instead of tx->nTime, which is 0 for v2+
+            // transactions (see transaction.h:233-236; AddCoins also normalizes coin.nTime to 0 for v2+).
             if (pcoin.first->nTimeSmart > txNew.nTime)
                 continue;
 

@@ -142,13 +142,18 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
                        std::vector<CScriptCheck>* pvChecks = nullptr)
                        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-int64_t FutureDrift(Chainstate& active_chainstate, int64_t nTime)
+static int64_t FutureDrift(const CChain& chain, int64_t nTime)
 {
     // loose policy for FutureDrift in regtest mode
-    if (Params().GetConsensus().fPowNoRetargeting && active_chainstate.m_chain.Height() <= Params().GetConsensus().nLastPOWBlock) {
+    if (Params().GetConsensus().fPowNoRetargeting && chain.Height() <= Params().GetConsensus().nLastPOWBlock) {
         return nTime + 24 * 60 * 60;
     }
     return Params().GetConsensus().IsProtocolV2(nTime) ? nTime + 15 : nTime + 10 * 60;
+}
+
+int64_t FutureDrift(Chainstate& active_chainstate, int64_t nTime)
+{
+    return FutureDrift(active_chainstate.m_chain, nTime);
 }
 
 bool CheckFinalTxAtTip(const CBlockIndex& active_chain_tip, const CTransaction& tx)
@@ -963,8 +968,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // while a tx could be package CPFP'd when entering the mempool, we do not have a DoS-resistant
     // method of ensuring the tx remains bumped. For example, the fee-bumping child could disappear
     // due to a replacement.
-    // The only exception is TRUC transactions.
-    if (!bypass_limits && ws.m_ptx->version != TRUC_VERSION && ws.m_modified_fees < m_pool.m_opts.min_relay_feerate.GetFee(ws.m_vsize)) {
+    if (!bypass_limits && ws.m_modified_fees < m_pool.m_opts.min_relay_feerate.GetFee(ws.m_vsize)) {
         // Even though this is a fee-related failure, this result is TX_MEMPOOL_POLICY, not
         // TX_RECONSIDERABLE, because it cannot be bypassed using package validation.
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "min relay fee not met",
@@ -2418,8 +2422,8 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     */
     // Blackcoin: needed for sigs
     // BIP16 and DERSIG (BIP66) is always active
-    // Blackcoin also requires DER encoding of pubkeys and low S in sigs
-    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_DERKEY | SCRIPT_VERIFY_LOW_S};
+    // Blackcoin also requires low S in sigs
+    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S};
 
     const auto it{consensusparams.script_flag_exceptions.find(*Assert(block_index.phashBlock))};
     if (it != consensusparams.script_flag_exceptions.end()) {
@@ -2448,11 +2452,12 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_TAPROOT;
     }
 
-    // Protocol V3.2: reject spending outputs with upgradable/unknown witness
-    // versions (v > 1, and v1 before Taproot activates). Without this flag the
-    // interpreter treats unknown witness versions as anyone-can-spend. Once
-    // SCRIPT_VERIFY_TAPROOT is active (testnet, regtest, or mainnet after BIP-9
-    // activation), v1 is handled before this flag is checked in interpreter.cpp.
+    // Protocol V3.2: reject spending outputs with unknown/upgradable witness
+    // programs (v > 1, non-32-byte v1, and P2SH-wrapped v1). Without this flag
+    // the interpreter treats them as anyone-can-spend. Note that 32-byte native
+    // v1 (P2TR) matches earlier in VerifyWitnessProgram() (interpreter.cpp) and
+    // is governed solely by SCRIPT_VERIFY_TAPROOT (anyone-can-spend in blocks
+    // until BIP-9 Taproot activates, and enforced once active).
     // Creation of v > 1 outputs is blocked at the same gate in ContextualCheckBlock.
     if (consensusparams.IsProtocolV3_2(block_index.GetBlockTime())) {
         flags |= SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM;
@@ -3960,7 +3965,7 @@ static bool CheckBlockSignature(const CBlock& block)
     return false;
 }
 
-static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, Chainstate& chainstate, bool fCheckPOW = true)
+static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true)
 {
     // Check block version
     if (block.nVersion < 7 && consensusParams.IsProtocolV2(block.GetBlockTime()))
@@ -3970,10 +3975,6 @@ static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& st
     if (fCheckPOW && !CheckProofOfWork(block.GetPoWHash(), block.nBits, consensusParams)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
     }
-
-    // Check timestamp
-    if (block.GetBlockTime() > FutureDrift(chainstate, GetAdjustedTimeSeconds()))
-        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-new", "block timestamp too far in the future");
 
     return true;
 }
@@ -4074,7 +4075,7 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
 
     // Check that the header is valid (particularly PoW).  This is mostly
     // redundant with the call in AcceptBlockHeader.
-    if (!CheckBlockHeader(block, state, consensusParams, chainstate, fCheckPOW && block.IsProofOfWork()))
+    if (!CheckBlockHeader(block, state, consensusParams, fCheckPOW && block.IsProofOfWork()))
         return false;
 
     // Signet only: check block solution
@@ -4333,8 +4334,10 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         }
     }
 
-    // Check timestamp
-    if (block.Time() > NodeClock::now() + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME}) {
+    // Check timestamp (Blackcoin: FutureDrift enforces +15s under Protocol V2+,
+    // +10m pre-V2, and +24h on regtest; returns BLOCK_TIME_FUTURE so slight peer
+    // clock skew does not ban peers and ConnectBlock() cannot poison valid blocks).
+    if (block.GetBlockTime() > FutureDrift(chain, GetAdjustedTimeSeconds())) {
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE, "time-too-new", "block timestamp too far in the future");
     }
 
@@ -4496,7 +4499,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
                 return state.Invalid(BlockValidationResult::BLOCK_HEADER_SYNC, "older-than-checkpoint");
         }
 
-        if (!CheckBlockHeader(block, state, GetConsensus(), chainstate, !fProofOfStake))
+        if (!CheckBlockHeader(block, state, GetConsensus(), !fProofOfStake))
         {
             LogPrint(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
             return false;
@@ -4879,24 +4882,29 @@ bool TestBlockValidity(BlockValidationState& state,
     return true;
 }
 
-bool IsCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock, bool checkLowS)
+bool IsCanonicalBlockSignature(const CBlock& block, bool checkLowS)
 {
-    if (pblock->IsProofOfWork()) {
-        return pblock->vchBlockSig.empty();
+    if (block.IsProofOfWork()) {
+        return block.vchBlockSig.empty();
     }
 
-    return checkLowS ? IsLowDERSignature(pblock->vchBlockSig, nullptr, false) : IsDERSignature(pblock->vchBlockSig, nullptr, false);
+    return checkLowS ? IsLowDERSignature(block.vchBlockSig, nullptr, false) : IsDERSignature(block.vchBlockSig, nullptr, false);
+}
+
+bool CheckCanonicalBlockSignature(const CBlock& block)
+{
+    // Check block signature encoding
+    bool ret = IsCanonicalBlockSignature(block, false);
+
+    // Check block signature encoding (low-s)
+    if (ret) ret = IsCanonicalBlockSignature(block, true);
+
+    return ret;
 }
 
 bool CheckCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock)
 {
-    // Check block signature encoding
-    bool ret = IsCanonicalBlockSignature(pblock, false);
-
-    // Check block signature encoding (low-s)
-    if (ret) ret = IsCanonicalBlockSignature(pblock, true);
-
-    return ret;
+    return CheckCanonicalBlockSignature(*pblock);
 }
 
 // Blackcoin: no pruning

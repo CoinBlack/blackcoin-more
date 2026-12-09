@@ -404,6 +404,7 @@ public:
 
 /** Context-independent validity checks */
 bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensus::Params& consensusParams, Chainstate& chainstate, bool fCheckPOW = true, bool fCheckMerkleRoot = true, bool fCheckSig = true);
+bool CheckCanonicalBlockSignature(const CBlock& block);
 bool CheckCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock);
 
 /** Check a block is completely valid from start to finish (only works on top of our current best block) */
