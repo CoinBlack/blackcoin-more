@@ -2126,8 +2126,8 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     */
     // Blackcoin
     // BIP16 and DERSIG (BIP66) is always active
-    // Blackcoin also requires DER encoding of pubkeys and low S in sigs
-    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_DERKEY | SCRIPT_VERIFY_LOW_S};
+    // Blackcoin also requires low S in sigs
+    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S};
     const auto it{consensusparams.script_flag_exceptions.find(*Assert(block_index.phashBlock))};
     if (it != consensusparams.script_flag_exceptions.end()) {
         flags = it->second;
