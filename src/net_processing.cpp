@@ -1695,24 +1695,34 @@ bool PeerManagerImpl::ProcessNetBlockHeaders(CNode& pfrom, const std::vector<CBl
 bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock, bool force_processing, bool min_pow_checked, bool* new_block, CNode& pfrom)
 {
     PeerRef peer = GetPeerRef(pfrom.GetId());
+    bool header_known{false};
+    bool via_compact_block{false};
     {
         LOCK(cs_main);
+
+        const uint256 hash = pblock->GetHash();
+        header_known = (m_chainman.m_blockman.LookupBlockIndex(hash) != nullptr);
+        if (auto it = mapBlockSource.find(hash); it != mapBlockSource.end()) {
+            via_compact_block = !it->second.second;
+        }
 
         // Check that header nFlags matches the block's PoS/PoW transaction structure
         const bool header_claims_pos = (pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) != 0;
         if (header_claims_pos != pblock->IsProofOfStake()) {
-            if (peer) Misbehaving(*peer, 100, "Block nFlags mismatch with PoS/PoW transaction structure");
+            if (peer && !via_compact_block) Misbehaving(*peer, 100, "Block nFlags mismatch with PoS/PoW transaction structure");
             return error("%s: block nFlags PoS marker mismatch", __func__);
         }
     }
 
-    // Process the header before processing the block
-    const CBlockIndex *pindex = nullptr;
-    BlockValidationState state;
-    if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
-        if (state.IsInvalid()) {
-            MaybePunishNodeForBlock(pfrom.GetId(), state, false, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
-            return error("%s: invalid header received", __func__);
+    // Process the header before processing the block (only if not already indexed via HEADERS/CMPCTBLOCK)
+    if (!header_known) {
+        const CBlockIndex *pindex = nullptr;
+        BlockValidationState state;
+        if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
+            if (state.IsInvalid()) {
+                MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
+                return error("%s: invalid header received", __func__);
+            }
         }
     }
 
@@ -1728,7 +1738,7 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
             int64_t deltaTime = pblock->GetBlockTime() - pcheckpoint->nTime;
             if (deltaTime < 0)
             {
-                if (peer) Misbehaving(*peer, 1, "Block with timestamp before last checkpoint");
+                if (peer && !via_compact_block) Misbehaving(*peer, 1, "Block with timestamp before last checkpoint");
                 return error("%s: block with timestamp before last checkpoint", __func__);
             }
         }
@@ -1736,7 +1746,7 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
         // Check if block signature is canonical
         if (!CheckCanonicalBlockSignature(pblock)) 
         {
-            if (peer) Misbehaving(*peer, 100, "Bad block signature encoding");
+            if (peer && !via_compact_block) Misbehaving(*peer, 100, "Bad block signature encoding");
             return error("%s: bad block signature encoding", __func__);
         }
     }
