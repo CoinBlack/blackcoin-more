@@ -873,7 +873,8 @@ void PoSMiner(CWallet *pwallet)
                 pwallet->WalletLogPrintf("PoSMiner: proof-of-stake block found %s\n", pblock->GetHash().ToString());
                 ProcessBlockFound(pblock, pwallet->chain().chainman());
                 // Rest after successful block
-                uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), pwallet->chain().getTip()->GetMedianTimePast());
+                const int64_t tipMtp = WITH_LOCK(cs_main, const CBlockIndex* tip = pwallet->chain().getTip(); return tip ? tip->GetMedianTimePast() : pblock->GetBlockTime());
+                uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), tipMtp);
                 if (!SleepStaker(pwallet, stakerRestTime))
                     return;
                 continue;
