@@ -10,7 +10,7 @@ Three mechanisms ensure the staker sleeps correctly and searches each 16-second 
 
 1. **`updatedBlockTip()`** — Pure wake signal. Sets `m_new_block_arrived = true` and notifies `cv_new_block`.
 2. **`MsUntilNextWindow()`** — Core timing primitive in `miner.cpp` that calculates the milliseconds until the next 16-second window, strictly advancing past the chain's Median Time Past (MTP).
-3. **Timer guard** — Per-wallet timestamp barrier (`m_last_coin_stake_search_time`) inside `CreateNewBlock()` that prevents re-searching the same 16-second window.
+3. **Timer guard** — Per-wallet timestamp + tip barrier (`m_last_coin_stake_search_time`, `m_last_coin_stake_search_tip`) inside `CreateNewBlock()` that prevents re-searching the same 16-second window on the same tip while allowing immediate re-search on a new tip.
 
 ---
 
@@ -23,19 +23,27 @@ void CWallet::updatedBlockTip()
 {
     m_best_block_time = GetTime();
 
-    if (chain().isInitialBlockDownload()) return;
-
-    {
-        std::lock_guard<std::mutex> lock(cv_block_mutex);
-        m_new_block_arrived.store(true);
+    if (chain().isInitialBlockDownload()) {
+        return;
     }
-    cv_new_block.notify_one();
+
+    if (m_enabled_staking) {
+        // blackcoin: safety bump logic moved to miner.cpp
+        {
+            std::lock_guard<std::mutex> lock(cv_block_mutex);
+            m_new_block_arrived.store(true);
+        }
+        cv_new_block.notify_one();
+        LogPrint(BCLog::COINSTAKE, "[%s] WakeOnBlock: staker notified to wake, mtp=%d\n",
+                 GetName(),
+                 chain().getTip() ? chain().getTip()->GetMedianTimePast() : 0);
+    }
 }
 ```
 
 - Updates `m_best_block_time` for wallet rebroadcast scheduling.
-- Ignores notifications during IBD.
-- Wakes the staker thread via condition variable `cv_new_block`. 
+- Ignores notifications during IBD or when `m_enabled_staking` is false.
+- Wakes the staker thread via condition variable `cv_new_block`.
 - **No timing math**: The wallet does not attempt to calculate sleep durations or boundaries. It only wakes the staker.
 
 ---
@@ -77,7 +85,8 @@ Sleeps for the requested duration unless a new block arrives (`cv_new_block` not
 ```cpp
 int64_t MsUntilNextWindow(const Consensus::Params& consensus, int64_t mtp)
 {
-    int64_t now = GetAdjustedTimeSeconds();
+    const int64_t now_ms = TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
+    const int64_t now = now_ms / 1000;
     int64_t nextBoundary = (now & ~consensus.nStakeTimestampMask)
                          + (consensus.nStakeTimestampMask + 1);
 
@@ -85,11 +94,13 @@ int64_t MsUntilNextWindow(const Consensus::Params& consensus, int64_t mtp)
     while (nextBoundary <= mtp)
         nextBoundary += (consensus.nStakeTimestampMask + 1);
 
-    return std::max(0LL, (nextBoundary - now) * 1000);
+    // Wake 50ms into the next 16s window so GetAdjustedTimeSeconds() has ticked
+    // past nextBoundary without drifting up to 999ms late on every cycle.
+    return std::max<int64_t>(50, nextBoundary * 1000 - now_ms + 50);
 }
 ```
 
-This helper handles all staking timing logic. It masks the current time to the active 16-second boundary, advances to the next boundary, and ensures the target timestamp is strictly greater than the chain's Median Time Past (MTP).
+This helper handles all staking timing logic. It uses millisecond-precision `NodeClock::now()` to mask the current time to the active 16-second boundary, advances past the chain's Median Time Past (MTP), and wakes 50ms into the next window (with a 50ms minimum floor to prevent spin-loops).
 
 If the MTP is pushed far into the future (e.g. by a malicious peer), this function will return a very large sleep duration. This is safe and intended: the staker cannot possibly create a valid block until that time passes anyway. If the chain reorganizes to a normal MTP, `updatedBlockTip()` fires and instantly wakes the staker out of its sleep via `cv_new_block`.
 
@@ -102,7 +113,21 @@ If the MTP is pushed far into the future (e.g. by a malicious peer), this functi
 ```cpp
 int64_t nSearchTime = txCoinStake.nTime;
 
-if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
+// Skip staking attempts if search time has not advanced past the current MTP.
+if (nSearchTime <= pindexPrev->GetMedianTimePast()) {
+    if (pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time) {
+        pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
+    }
+    pwallet->m_last_coin_stake_search_time = nSearchTime;
+    pwallet->m_last_coin_stake_search_tip = pindexPrev->GetBlockHash();
+    *pfPoSCancel = true;
+    return nullptr;
+}
+
+uint256 currentTipHash = pindexPrev->GetBlockHash();
+if (nSearchTime > pwallet->m_last_coin_stake_search_time ||
+    (nSearchTime == pwallet->m_last_coin_stake_search_time &&
+     currentTipHash != pwallet->m_last_coin_stake_search_tip)) {
     if (nSearchTime - pindexPrev->GetMedianTimePast() < 2) {
         LogPrint(BCLog::COINSTAKE, "[%s] WARNING: Close MTP collision detected...\n", ...);
     }
@@ -110,12 +135,15 @@ if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
     if (wallet::CreateCoinStake(*pwallet, pblock->nBits, 1, txCoinStake, nFees, destination)) {
         // ... coinstake found ...
     }
-    pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
+    if (pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time) {
+        pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
+    }
     pwallet->m_last_coin_stake_search_time = nSearchTime;
+    pwallet->m_last_coin_stake_search_tip = currentTipHash;
 }
 ```
 
-The timer guard (`nSearchTime > m_last_coin_stake_search_time`) is the ultimate barrier against tight-looping. Even if `cv_new_block` is spurred or the thread wakes early, the guard blocks `CreateCoinStake()` from being called twice for the same `nTime` timestamp.
+The timer guard (`nSearchTime > m_last_coin_stake_search_time`, or same `nSearchTime` with a new `currentTipHash`) plus the `nSearchTime <= MTP` early bailout prevents tight-looping and duplicate searches on the same tip/window, while still allowing an immediate re-search when a new block arrives mid-window.
 
 ---
 
@@ -128,7 +156,7 @@ The timer guard (`nSearchTime > m_last_coin_stake_search_time`) is the ultimate 
 ```cpp
 if (fPoSCancel == true)
 {
-    int64_t sleepTime = std::max(MsUntilNextWindow(Params().GetConsensus(), pindexPrev->GetMedianTimePast()), static_cast<int64_t>(pos_timio));
+    int64_t sleepTime = MsUntilNextWindow(Params().GetConsensus(), pindexPrev->GetMedianTimePast());
 
     if (!SleepStaker(pwallet, sleepTime))
         return;
@@ -137,15 +165,15 @@ if (fPoSCancel == true)
 }
 ```
 
-When no kernel is found for the current window, the thread sleeps until the next valid boundary (via `MsUntilNextWindow`). 
-`pos_timio` acts as a minimum sleep floor. This is critical for preventing **spin-loops and lock contention**: if the thread wakes up spuriously or early, the timer guard prevents it from executing the expensive cryptography, but without a sleep floor, the thread would instantly loop and re-acquire global locks (`cs_main`, `cs_wallet`), maxing out a CPU core. `pos_timio` forces it to yield the CPU for at least a few seconds (scaling with wallet size).
+When no kernel is found for the current window, the thread sleeps directly until the next valid 16-second boundary via `MsUntilNextWindow()` (which enforces a 50ms minimum floor and wakes 50ms into the next window). Avoiding `pos_timio` here keeps large-UTXO wallets aligned with the 16-second staking windows; `pos_timio` is reserved for the fallback sleep at the bottom of the loop.
 
 ### 5b. After successful block
 
 ```cpp
 ProcessBlockFound(pblock, pwallet->chain().chainman());
 // Rest after successful block
-uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), pwallet->chain().getTip()->GetMedianTimePast());
+const int64_t tipMtp = WITH_LOCK(cs_main, const CBlockIndex* tip = pwallet->chain().getTip(); return tip ? tip->GetMedianTimePast() : pblock->GetBlockTime());
+uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), tipMtp);
 if (!SleepStaker(pwallet, stakerRestTime))
     return;
 continue;
@@ -156,11 +184,11 @@ After successfully finding and broadcasting a block, the staker immediately rest
 ### 5c. Pre-Search Pauses (Rescan, IBD, Disconnected)
 
 Before attempting to stake, `PoSMiner` checks for unstable or unsynced states:
-- **`IsScanning()`**: If the wallet is actively rescanning the blockchain, UTXOs are in flux. The staker sleeps in 5s intervals.
-- **`m_importing` / `m_blockfiles_indexed`**: Pauses during `-reindex` or `-loadblock`.
-- **`isInitialBlockDownload()`**: Pauses if the node is catching up to the network tip.
-- **`getNodeCount(Both) == 0`**: Pauses if disconnected (no peers to broadcast to).
-- **`IsLocked()`**: Pauses if the wallet passphrase is not entered.
+- **`IsLocked()` / `!m_enabled_staking`**: Pauses (5s) if the wallet is locked or staking is disabled for that wallet.
+- **`IsScanning()`**: Pauses (5s) while the wallet is actively rescanning the blockchain and UTXOs are in flux.
+- **`m_importing` / `!m_blockfiles_indexed`**: Pauses (5s) during `-reindex` or `-loadblock`.
+- **`getNodeCount(Both) == 0` / `isInitialBlockDownload()`**: Pauses (10s) if disconnected or in IBD (skipped on regtest via `MineBlocksOnDemand()`).
+- **`GuessVerificationProgress(...) < 0.996`**: Pauses (10s) until chain verification progress reaches at least 99.6%.
 
 These pauses happen *before* any UTXOs are evaluated, ensuring the staker never operates on an inconsistent `mapWallet` or obsolete chain.
 
@@ -171,6 +199,6 @@ These pauses happen *before* any UTXOs are evaluated, ensuring the staker never 
 | File | Role |
 |---|---|
 | `src/wallet/wallet.cpp` | `updatedBlockTip()` — pure wake signal |
-| `src/wallet/wallet.h` | `cv_new_block`, `cv_block_mutex`, `m_new_block_arrived`, `m_last_coin_stake_search_time` |
+| `src/wallet/wallet.h` | `cv_new_block`, `cv_block_mutex`, `m_new_block_arrived`, `m_last_coin_stake_search_time`, `m_last_coin_stake_search_tip` |
 | `src/node/miner.cpp` | `MsUntilNextWindow()`, `SleepStaker()`, `CreateNewBlock()` (timer guard), `PoSMiner()` (sleep paths) |
 | `src/node/miner.h` | `DEFAULT_STAKETIMIO` |
