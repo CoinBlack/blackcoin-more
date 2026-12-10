@@ -828,6 +828,7 @@ void PoSMiner(CWallet *pwallet)
 
                 try {
                     BlockAssembler::Options options;
+                    ApplyArgsManOptions(gArgs, options);
                     pblocktemplate = BlockAssembler{pwallet->chain().chainman().ActiveChainstate(), &pwallet->chain().mempool(), options}.CreateNewBlock(GetScriptForDestination(dest), pwallet, &fPoSCancel, &pFees, dest);
                 }
                 catch (const std::runtime_error &e)
