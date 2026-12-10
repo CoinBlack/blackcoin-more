@@ -1821,7 +1821,19 @@ static RPCHelpMan getblockstats()
             }
         }
 
-        if (tx->IsCoinBase() || tx->IsCoinStake()) {
+        if (tx->IsCoinBase()) {
+            continue;
+        }
+        if (tx->IsCoinStake()) {
+            inputs += tx->vin.size();
+            if (loop_inputs) {
+                const auto& txundo = blockUndo.vtxundo.at(i - 1);
+                for (const Coin& coin : txundo.vprevout) {
+                    const size_t prevout_size = GetSerializeSize(coin.out) + PER_UTXO_OVERHEAD;
+                    utxo_size_inc -= prevout_size;
+                    utxo_size_inc_actual -= prevout_size;
+                }
+            }
             continue;
         }
 
@@ -1880,10 +1892,14 @@ static RPCHelpMan getblockstats()
         }
     }
 
+    const size_t non_reward_txs = block.IsProofOfStake()
+        ? (block.vtx.size() > 2 ? block.vtx.size() - 2 : 0)
+        : (block.vtx.size() > 1 ? block.vtx.size() - 1 : 0);
+
     UniValue ret_all(UniValue::VOBJ);
-    ret_all.pushKV("avgfee", (block.vtx.size() > 1) ? totalfee / (block.vtx.size() - 1) : 0);
+    ret_all.pushKV("avgfee", non_reward_txs ? totalfee / non_reward_txs : 0);
     ret_all.pushKV("avgfeerate", total_weight ? (totalfee * WITNESS_SCALE_FACTOR) / total_weight : 0); // Unit: sat/vbyte
-    ret_all.pushKV("avgtxsize", (block.vtx.size() > 1) ? total_size / (block.vtx.size() - 1) : 0);
+    ret_all.pushKV("avgtxsize", non_reward_txs ? total_size / non_reward_txs : 0);
     ret_all.pushKV("blockhash", pindex.GetBlockHash().GetHex());
     ret_all.pushKV("height", (int64_t)pindex.nHeight);
     ret_all.pushKV("ins", inputs);
