@@ -1027,13 +1027,11 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
         CheckIsNotStandard(t, "dust");
     }
 
-    // Check anchor outputs
+    // Pay-to-Anchor (OP_1 <0x4e73>) is disabled in Blackcoin and rejected as WITNESS_UNKNOWN
     t.vout[0].scriptPubKey = CScript() << OP_1 << std::vector<unsigned char>{0x4e, 0x73};
     BOOST_CHECK(t.vout[0].scriptPubKey.IsPayToAnchor());
     t.vout[0].nValue = 240;
-    CheckIsStandard(t);
-    t.vout[0].nValue = 239;
-    CheckIsNotStandard(t, "dust");
+    CheckIsNotStandard(t, "scriptpubkey");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
