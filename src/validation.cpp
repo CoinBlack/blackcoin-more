@@ -4256,7 +4256,6 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
     {
         LOCK(cs_main);
         bool bFirst = true;
-        bool fInstantBan = false;
         for (size_t i = 0; i < headers.size(); ++i) {
             const CBlockHeader& header = headers[i];
 
@@ -4265,10 +4264,6 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             CheckBlockIndex();
 
             if (!accepted) {
-                // if we have seen a duplicate stake in this header list previously, then ban immediately
-                if (fInstantBan) {
-                    state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, state.GetRejectReason(), "instant ban, due to duplicate header in the chain");
-                }
                 return false;
             }
             if (ppindex) {
