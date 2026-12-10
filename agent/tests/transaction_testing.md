@@ -27,12 +27,13 @@ It is a non-descriptor (legacy) wallet because custom P2SH redeem scripts are ea
 | `blackmore_csv_correct_setup.json` | Setup data for the second, correctly-encoded CSV test (sensitive fields redacted). |
 | `blackmore_csv_correct_result.json` | Confirmed spending transaction for the correctly-encoded CSV test (sensitive fields redacted). |
 | `csv_funding_utxo.json` | The UTXO record for the corrected CSV funding transaction (txid, vout, amount, confirmations). |
-| `sign_p2sh_custom.py` | First attempt at manual signing. Has a high-S signature mistake (does not enforce low-S); kept for reference only. |
-| `sign_p2sh_custom_v2.py` | Production manual signer for CLTV/CSV-style P2SH outputs. Produces low-S signatures and tests them with `testmempoolaccept`. |
-| `csv_test_sequences.py` | Tries different `nSequence` values for the first CSV spend to find one accepted by mempool policy. |
-| `csv_bypass_attempt.py` | Attempts to broadcast the first (flawed) CSV spend directly to both v26.2.0 and v28.4.0 nodes. |
-| `csv_correct_setup.py` | Generates a fresh key, builds a correctly minimal-encoded CSV P2SH address, and imports it watch-only. |
-| `spend_csv_correct.py` | Builds, signs, tests, and broadcasts the spend for the correctly-encoded CSV output. |
+| `blackmore_p2sh.py` | Shared RPC, Base58/WIF (mainnet + testnet/regtest), v1/v2 tx parser, minimal CScriptNum/pushdata, and low-S ECDSA signing helpers. |
+| `sign_p2sh_custom.py` | First attempt at manual signing. Has a high-S signature mistake (does not enforce low-S); kept for historical reference only. |
+| `sign_p2sh_custom_v2.py` | Reusable manual signer for CLTV/CSV-style P2SH outputs (`--rpc-url`/`RPC_URL`, `--wallet`, `--cltv-txid`, `--csv-txid`, `--return-addr`). |
+| `csv_test_sequences.py` | Tests multiple `nSequence` values for a CSV P2SH spend via `testmempoolaccept`. |
+| `csv_bypass_attempt.py` | Compares `testmempoolaccept` (or `sendrawtransaction` with `--broadcast`) across primary and `--peer-rpc-url` nodes. |
+| `csv_correct_setup.py` | Generates a fresh key, builds a minimal-encoded CSV P2SH address (`--delay`), verifies via `decodescript`, and imports watch-only. |
+| `spend_csv_correct.py` | Builds, signs (low-S), and dry-runs via `testmempoolaccept` (pass `--broadcast` to call `sendrawtransaction`). |
 | `transaction_testing.md` | This documentation file. |
 
 ## Funding Addresses
@@ -138,14 +139,18 @@ python3 -m venv /tmp/venv_btc
 
 ### Running a script
 
-```bash
-/tmp/venv_btc/bin/python agent/tests/<script>.py
-```
-
-Example:
+All active scripts accept RPC settings via CLI flags (`--rpc-url`, `--rpc-user`, `--rpc-pass`, `--wallet`) or environment variables (`RPC_URL`, `RPC_USER`, `RPC_PASS`, `RPC_WALLET`) and auto-detect mainnet vs testnet/regtest via `getblockchaininfo`:
 
 ```bash
-/tmp/venv_btc/bin/python agent/tests/spend_csv_correct.py
+export RPC_URL="http://127.0.0.1:25715/"
+export RPC_USER="your_rpc_user"
+export RPC_PASS="your_rpc_pass"
+export RPC_WALLET="scripttest"
+
+/tmp/venv_btc/bin/python agent/tests/csv_correct_setup.py --delay 1
+/tmp/venv_btc/bin/python agent/tests/spend_csv_correct.py \
+  --txid <FUNDING_TXID> --vout 1 --return-addr <RETURN_ADDRESS>        # dry-run
+  # add --broadcast to submit via sendrawtransaction
 ```
 
 > ⚠️ **Security warning**: These scripts dump private keys from the test wallet and sign mainnet transactions. They are only safe because they were run against a dedicated test wallet with no other funds. Never run them against a wallet holding significant value.
@@ -333,7 +338,7 @@ Blackcoin More 28.4.0 (`src/script/interpreter.cpp`):
 const CScriptNum nSequence(stacktop(-1), fRequireMinimal, 5);
 ```
 
-Bitcoin Core (`../bitcoin/src/script/interpreter.cpp`):
+Bitcoin Core (`src/script/interpreter.cpp`):
 
 ```cpp
 const CScriptNum nSequence(stacktop(-1), fRequireMinimal, 5);
@@ -392,7 +397,7 @@ For values `1`–`16`, use opcodes `OP_1`–`OP_16` (`51`–`60`). For value `0`
    python3 -m venv /tmp/venv_btc
    /tmp/venv_btc/bin/pip install ecdsa requests
    ```
-2. Ensure a legacy wallet exists on the v28.4.0 node, or create one:
+2. Ensure a legacy wallet exists on the v28.4 node (note: creating a legacy BDB wallet in v28.4 requires `-deprecatedrpc=create_bdb` on `blackmored`):
    ```bash
    curl -u <rpcuser>:<rpcpassword> --data-binary '{"jsonrpc":"1.0","method":"createwallet","params":["<wallet_name>",false,false,"",false,false]}' -H 'content-type: text/plain;' http://<node>:<port>/
    ```

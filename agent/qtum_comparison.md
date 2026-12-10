@@ -1,6 +1,6 @@
 # Qtum vs Blackcoin More — Staking Architecture Comparison
 
-Cross-checked against both codebases. Qtum source: `../qtum/src/`. Blackcoin More source: `./src/`.
+Cross-checked against both codebases (Blackcoin More `src/` vs Qtum `src/`).
 
 ---
 
@@ -18,7 +18,7 @@ hash = SHA256(SHA256(
 ))
 ```
 
-Requirement: `hash < bnTarget * nWeight`
+Requirement: `hash <= bnTarget * nWeight`
 
 | Detail | Blackcoin (`pos.cpp:100-102`) | Qtum (`pos.cpp:93-95`) |
 |--------|-------------------------------|------------------------|
@@ -66,19 +66,13 @@ Blackcoin finds the kernel input solely from `vtx[1]->vin[0].prevout`. Qtum also
 
 ## 4. Transaction nTime Serialization
 
-**Identical** — both use the same scheme derived from Blackcoin:
+| | Blackcoin (`primitives/transaction.h`) | Qtum (`primitives/transaction.h`) |
+|---|---|---|
+| `tx.nTime` field | Present: serialized on wire for `v1` (`static_cast<int32_t>(version) < 2`), stripped (`0`) for `v2+` | **Absent** (standard Bitcoin transaction format) |
+| `CURRENT_VERSION` | `2` | `2` |
+| In-memory init | `CMutableTransaction()` sets `nTime = GetAdjustedTimeSeconds()` | No `nTime` field |
 
-```cpp
-// transaction.h — both codebases
-if (tx.version < 2)
-    s << tx.nTime;   // v1: serialized
-else
-    tx.nTime = 0;     // v2: stripped, defaults to 0 on deserialize
-```
-
-Both have `CURRENT_VERSION = 2` and `CMutableTransaction()` sets `nTime = GetAdjustedTimeSeconds()` in memory only.
-
-Blackcoin descriptor wallet has a workaround: saves `nTime` before signing, restores after (`staking.cpp:497-499`). Qtum doesn't need this — `nTime` is irrelevant for v2 txs.
+Blackcoin descriptor wallet saves `txNew.nTime` before signing and restores it after (`staking.cpp:510-512`) because `SignTransaction()` zeroes `nTime` for `v2+` transactions. Qtum has no `tx.nTime` field at all.
 
 ---
 
@@ -87,10 +81,10 @@ Blackcoin descriptor wallet has a workaround: saves `nTime` before signing, rest
 | | Blackcoin | Qtum |
 |---|---|---|
 | `setStakeSeen` | **Not present** | `std::set<std::pair<COutPoint, unsigned int>>` (`validation.cpp:136`) |
-| Check | — | `setStakeSeen.count({header.prevoutStake, header.nTime})` before accepting header (`validation.cpp:6305`) |
-| Purpose | — | Rejects duplicate `(prevout, timestamp)` across orphaned blocks |
+| Check | — | `setStakeSeen.count({header.prevoutStake, header.nTime})` before accepting header (`validation.cpp:6192`) |
+| Purpose | Prevented at txid level via `vout[1]` `OP_RETURN <pubkey> <4-byte timestamp>` (`agent/Txv2Coinstake.md`) | Rejects duplicate `(prevout, timestamp)` at header time across orphaned blocks |
 
-Without this, v2 coinstakes with identical tx hashes across orphan windows could collide. Blackcoin relies on standard txid-level dedup, which is insufficient when the tx hash is identical.
+Blackcoin `v28.4` prevents v2 coinstake txid collisions at creation time by embedding the 4-byte masked staking timestamp in the `OP_RETURN` carrier (`vout[1]`), so every retry in a new 16-second window produces a distinct txid and sighash without modifying `CBlockHeader`.
 
 ---
 
@@ -108,15 +102,15 @@ Qtum's version is simpler because there's no `tx.nTime` to compare against.
 
 ## 7. Staking Loop
 
-### Blackcoin (`miner.cpp:735-906`)
+### Blackcoin (`miner.cpp:725-890`)
 
 ```
 PoSMiner loop:
-  wait for sync / wallet unlocked
+  wait for sync / wallet unlocked / peers / >=99.6% progress
   CreateNewBlock:
-    → set txCoinStake.nTime = now & ~0xf
-    → safety bump if ≤ MTP
-    → timer guard (m_last_coin_stake_search_time)
+    → reuse masked pblock->nTime (now & ~0xf) for txCoinStake.nTime
+    → bail early if nSearchTime <= MTP
+    → timer guard (m_last_coin_stake_search_time + m_last_coin_stake_search_tip)
     → CreateCoinStake(nSearchInterval=1)
       → for each UTXO:
           for n=0; n<1; n++:
@@ -124,8 +118,8 @@ PoSMiner loop:
               → cache hit? check + double-check
               → cache miss? GetCoin + GetAncestor + check
     → on success: set pblock->nTime, update timer
-  if failed: sleep(pos_timio = 500 + 30*sqrt(UTXOs)) ms
-  if success: sleep(16000 + rand(4000)) ms
+  if failed: sleep(MsUntilNextWindow(consensus, pindexPrev->MTP))
+  if success: sleep(MsUntilNextWindow(consensus, tipMtp))
   wake-on-block via cv_new_block
 ```
 
@@ -262,7 +256,7 @@ uint256 ComputeStakeModifier(const CBlockIndex* pindexPrev, const uint256& kerne
 }
 ```
 
-Called at `validation.cpp:2708` (both):
+Called at `validation.cpp:2781` (Blackcoin `v28.4`):
 - PoS block: `kernel = block.vtx[1]->vin[0].prevout.hash`
 - PoW block: `kernel = block.GetHash()`
 
@@ -281,7 +275,7 @@ Called at `validation.cpp:2708` (both):
 
 ## Summary: Evolution of Blackcoin PoS → Qtum
 
-PPCoin → Blackcoin v1/v2 (nTime in tx, 16s mask, nSearchInterval=1 timer guard) → Blackcoin v3/v3.1 (v2 drops nTime from serialization, coin.nTime fallback, safety bump, stake cache) → Qtum (removed nTime from Coin, forward scan 3 windows, CheckKernelCache no double-check, prevoutStake in header, setStakeSeen, multi-cache, delegated staking, adjustable parameters via fork).
+PPCoin → Blackcoin v1/v2 (`nTime` in tx, 16s mask, `nSearchInterval=1` timer guard) → Blackcoin v3/v3.2 (v2 drops `nTime` from serialization, `coin.nTime` fallback, `OP_RETURN` carrier with timestamp, `MsUntilNextWindow()` boundary sleeps, stake cache) → Qtum (removed `nTime` from `Transaction` and `Coin`, forward scan 3 windows, `CheckKernelCache` no double-check, `prevoutStake` in header, `setStakeSeen`, multi-cache, delegated staking, adjustable parameters via fork).
 
 ---
 
@@ -292,8 +286,8 @@ PPCoin → Blackcoin v1/v2 (nTime in tx, 16s mask, nSearchInterval=1 timer guard
 | Kernel hash | `pos.cpp` | `pos.cpp` |
 | Coin UTXO | `coins.h` (has nTime) | `coins.h` (no nTime) |
 | Block header | `block.h` (no prevoutStake) | `block.h` (has prevoutStake) |
-| Staking loop | `miner.cpp` (current window + poll) | `miner.cpp` (forward 3 windows) |
+| Staking loop | `miner.cpp` (current window + `MsUntilNextWindow`) | `miner.cpp` (forward 3 windows) |
 | Stake cache | `wallet/wallet.h` | `wallet/wallet.h` (4 types) |
-| Anti-dupe | None | `validation.cpp` (`setStakeSeen`) |
+| Anti-dupe | `wallet/staking.cpp` (`OP_RETURN` timestamp carrier) | `validation.cpp` (`setStakeSeen`) |
 | Delegation | None | `wallet/stake.cpp` (EVM-based) |
 | Parameters | Fixed in `consensus/params.h` | Adjustable via forks

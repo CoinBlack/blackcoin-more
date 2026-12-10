@@ -8,7 +8,7 @@ For Blackcoin More PoS staking, the expected reward rate depends on **total wall
 
 The PoS kernel check (`pos.cpp:CheckStakeKernelHash`):
 ```
-SHA256(nStakeModifier + txPrev.nTime + prevout.hash + prevout.n + nTimeTx) < bnTarget * amount
+SHA256d(nStakeModifier + txPrev.nTime + prevout.hash + prevout.n + nTimeTx) <= bnTarget * amount
 ```
 
 For a single UTXO of `amount` in one 16-second window:
@@ -64,7 +64,7 @@ P(total) ≈ Σ (amount_i * target / 2^256) = total_weight * target / 2^256
 
 ### 3.1 Formula
 
-Implemented in `src/wallet/rpc/staking.cpp:76`:
+Implemented in `src/wallet/rpc/staking.cpp:78`:
 ```cpp
 uint64_t nExpectedTime = staking ? 1.0455 * nTargetSpacing * nNetworkWeight / nWeight : 0;
 ```
@@ -86,7 +86,7 @@ The hardcoded 1.0455 (4.55%) overestimates orphans because it also lumps in netw
 
 ### 3.3 Qt GUI vs RPC
 
-Both use the same formula (`src/qt/bitcoingui.cpp:1599` vs `src/wallet/rpc/staking.cpp:76`): `1.0455 * nTargetSpacing * nNetworkWeight / nWeight`. RPC returns `uint64_t seconds`; GUI formats as human-readable string. Estimates are identical.
+Both use the same formula (`src/qt/bitcoingui.cpp:1597` vs `src/wallet/rpc/staking.cpp:78`): `1.0455 * nTargetSpacing * nNetworkWeight / nWeight`. RPC returns `uint64_t seconds`; GUI formats as human-readable string. Estimates are identical.
 
 ---
 
@@ -95,8 +95,8 @@ Both use the same formula (`src/qt/bitcoingui.cpp:1599` vs `src/wallet/rpc/staki
 ### 4.1 Why some UTXOs are reused and others never stake
 
 The wallet selects eligible UTXOs in `SelectCoinsForStaking` and `AvailableCoinsForStaking`:
-- UTXOs are returned in wallet map order (`mapWallet`, keyed by txid), not sorted by value
-- `CreateCoinStake` iterates them in that order
+- `AvailableCoinsForStaking` walks `mapWallet`, and `SelectCoinsForStaking` inserts selected coins into `std::set<std::pair<const CWalletTx*, unsigned int>>` (ordered by `CWalletTx*` pointer address, not sorted by value)
+- `CreateCoinStake` iterates `setCoins` in that order
 - Each UTXO's kernel hash is tested against the current 16-second window
 
 Combined with 16-second timer guard and 500-block cooldown:
@@ -118,17 +118,17 @@ static int64_t GetStakeCombineThreshold() { return 250 * COIN; }
 static int64_t GetStakeSplitThreshold() { return 2 * GetStakeCombineThreshold(); }
 ```
 
-The **combine** logic at `src/wallet/staking.cpp:415` stops adding more inputs once `nCredit >= GetStakeCombineThreshold()`. The **split** logic at line 458 uses the split threshold: `if (nCredit >= GetStakeSplitThreshold()) { split reward into 2 outputs }`. So splitting happens at **500 BLK**.
+The **combine** logic at `src/wallet/staking.cpp:424` stops adding more inputs once `nCredit >= GetStakeCombineThreshold()`. The **split** logic at line 465 uses the split threshold: `if (nCredit >= GetStakeSplitThreshold()) { split reward into 2 outputs }`. So splitting happens at **500 BLK**.
 
 Splitting preserves total weight — it doesn't change expected rewards.
 
 ### 5.1 Input Combining Guard (COutPoint fix, June 29)
 
-The combining loop at `staking.cpp:412-414` matches UTXOs by script and excludes the kernel input:
+The combining loop at `staking.cpp:416-418` matches UTXOs by script and excludes the kernel input:
 
 ```cpp
 if (txNew.vout.size() == 3 && (pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyKernel
-    || (combineP2PK && pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyP2PK))
+    || (combineAlt && pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyAlt))
     && COutPoint(pcoin.first->GetHash(), pcoin.second) != txNew.vin[0].prevout)
 ```
 
@@ -136,7 +136,7 @@ if (txNew.vout.size() == 3 && (pcoin.first->tx->vout[pcoin.second].scriptPubKey 
 
 ### 5.2 `optimizeutxoset` RPC
 
-The `optimizeutxoset` RPC (`src/wallet/rpc/spend.cpp:351`) consolidates wallet UTXOs into uniform outputs:
+The `optimizeutxoset` RPC (`src/wallet/rpc/spend.cpp:324`) consolidates wallet UTXOs into uniform outputs:
 
 ```
 optimizeutxoset <address> <amount> [transmit=false] [fromAddress]
@@ -164,7 +164,7 @@ A staker with +14s clock drift can hash the next 16s boundary ~14s before honest
 
 ### 6.2 Multi-node staking with same wallet
 
-Two nodes staking the same wallet with different `stakecombinethreshold` produce different coinstake txids for the same kernel. Only one can win. To avoid self-competition: use identical settings, run one staker per wallet, or partition UTXOs.
+Two nodes staking the same wallet can produce competing blocks for the same kernel (due to different `SignKey`s, mempool transactions, `-reservebalance`, or `-donatetodevfund` settings). Only one can win. To avoid self-competition: run one staker per wallet, or partition UTXOs across separate wallets.
 
 ---
 

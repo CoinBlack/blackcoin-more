@@ -1,92 +1,67 @@
 #!/usr/bin/env python3
-"""Set up a CORRECT minimal-encoding CSV P2SH test on Blackcoin v28.4.0."""
-import requests, json, hashlib
+"""Set up a minimal-encoding CSV P2SH test address on Blackcoin More (mainnet/testnet/regtest)."""
+import argparse
+import json
+from blackmore_p2sh import (
+    add_rpc_args,
+    client_from_args,
+    encode_script_num,
+    p2sh_address,
+    push_data,
+)
 
-NODE = {"url": "http://<NODE>:<PORT>/", "user": "<RPCUSER>", "pass": "<RPCPASS>"}
-WALLET = "<WALLET_NAME>"
-CSV_DELAY = 1  # real relative delay of 1 block
 
-def rpc(method, params=[], wallet=None):
-    url = NODE["url"] if not wallet else f"{NODE['url'].rstrip('/')}/wallet/{wallet}"
-    r = requests.post(url, auth=(NODE["user"], NODE["pass"]),
-                      json={"jsonrpc":"1.0","id":"1","method":method,"params":params},
-                      headers={"content-type":"text/plain;"}, timeout=60)
-    r.raise_for_status()
-    j = r.json()
-    if j.get("error"):
-        raise RuntimeError(f"{method} {params}: {j['error']}")
-    return j["result"]
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_rpc_args(parser)
+    parser.add_argument("--delay", type=int, default=1, help="Relative CSV block delay (default: 1)")
+    parser.add_argument("--label", default="csv_correct", help="Address book label (default: csv_correct)")
+    parser.add_argument("--out", default="/tmp/blackmore_csv_correct_setup.json", help="Output setup JSON path")
+    args = parser.parse_args()
 
-def rpc_wallet(method, params=[]):
-    return rpc(method, params, wallet=WALLET)
+    rpc = client_from_args(args)
+    mainnet = rpc.is_mainnet()
 
-B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-def b58encode(data):
-    num = int.from_bytes(data, 'big')
-    result = ''
-    while num > 0:
-        num, rem = divmod(num, 58)
-        result = B58[rem] + result
-    for b in data:
-        if b == 0:
-            result = '1' + result
-        else:
-            break
-    return result
+    print("Generating fresh legacy key for CSV test...")
+    addr = rpc.wallet_call("getnewaddress", [args.label, "legacy"])
+    info = rpc.wallet_call("getaddressinfo", [addr])
+    pubkey = info["pubkey"]
+    print(f"  pubkey address: {addr}")
+    print(f"  pubkey:         {pubkey}")
 
-def p2sh_address(redeem_hex, version=85):
-    h160 = hashlib.new('ripemd160', hashlib.sha256(bytes.fromhex(redeem_hex)).digest()).digest().hex()
-    payload = bytes([version]) + bytes.fromhex(h160)
-    checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
-    return b58encode(payload + checksum)
+    # <delay> OP_CHECKSEQUENCEVERIFY (0xb2) OP_DROP (0x75) <pubkey> OP_CHECKSIG (0xac)
+    redeem_bytes = encode_script_num(args.delay) + b"\xb2\x75" + push_data(bytes.fromhex(pubkey)) + b"\xac"
+    redeem_hex = redeem_bytes.hex()
+    print(f"\nCSV redeem script: {redeem_hex}")
 
-print("Generating fresh key for correct CSV test...")
-addr = rpc_wallet("getnewaddress", ["csv_correct", "legacy"])
-info = rpc_wallet("getaddressinfo", [addr])
-pubkey = info["pubkey"]
-print(f"  pubkey address: {addr}")
-print(f"  pubkey:         {pubkey}")
+    dec = rpc.call("decodescript", [redeem_hex])
+    print(f"Decoded asm:       {dec['asm']}")
 
-# Minimal encoding for delay=1: OP_1 = 0x51
-redeem_hex = f"51b27521{pubkey}ac"
-print(f"\nCorrect CSV redeem script: {redeem_hex}")
+    p2sh = p2sh_address(redeem_hex, mainnet=mainnet)
+    assert p2sh == dec["p2sh"], f"Computed P2SH {p2sh} != decodescript {dec['p2sh']}"
+    print(f"P2SH funding addr: {p2sh} ({'mainnet' if mainnet else 'testnet/regtest'})")
 
-# Verify with decodescript
-dec = rpc("decodescript", [redeem_hex])
-print(f"Decoded asm: {dec['asm']}")
+    rpc.wallet_call("importaddress", [p2sh, args.label, False])
+    print("Imported as watch-only.")
 
-p2sh = p2sh_address(redeem_hex)
-print(f"P2SH funding address: {p2sh}")
-
-# Import as watch-only
-rpc_wallet("importaddress", [p2sh, "csv_correct", False])
-print("Imported as watch-only.")
-
-# Save setup
-output = {
-    "wallet": WALLET,
-    "node": NODE["url"],
-    "csv_correct": {
-        "delay": CSV_DELAY,
-        "pubkey": pubkey,
-        "pubkey_address": addr,
-        "redeem_script_hex": redeem_hex,
-        "p2sh_address": p2sh,
-        "note": "Uses minimal OP_1 encoding for delay=1. Spend with nSequence=1 after 1 confirmation."
+    output = {
+        "wallet": args.wallet,
+        "node": rpc.url + "/",
+        "csv_correct": {
+            "delay": args.delay,
+            "pubkey": pubkey,
+            "pubkey_address": addr,
+            "redeem_script_hex": redeem_hex,
+            "p2sh_address": p2sh,
+            "note": f"Minimal Script encoding for delay={args.delay}. Spend with nSequence={args.delay} after {args.delay} confirmation(s).",
+        },
     }
-}
+    with open(args.out, "w") as f:
+        json.dump(output, f, indent=2)
 
-with open("/tmp/blackmore_csv_correct_setup.json", "w") as f:
-    json.dump(output, f, indent=2)
+    print(f"\nSetup saved to {args.out}")
+    print(f"Fund {p2sh}, wait {args.delay} confirmation(s), then run spend_csv_correct.py.")
 
-with open("agent/tests/blackmore_csv_correct_setup.json", "w") as f:
-    json.dump(output, f, indent=2)
 
-print("\n" + "="*60)
-print("SEND FUNDS TO THIS ADDRESS (mainnet):")
-print(f"  {p2sh}")
-print("="*60)
-print(f"Suggested amount: 0.001 BLK or 1 BLK")
-print(f"After the funding tx has 1 confirmation, the spend script can be run.")
-print("Setup saved to /tmp/blackmore_csv_correct_setup.json")
-print("Setup copied to agent/tests/blackmore_csv_correct_setup.json")
+if __name__ == "__main__":
+    main()

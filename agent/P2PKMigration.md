@@ -141,7 +141,7 @@ Using `vout[1] = OP_RETURN <33B ECDSA pubkey>` is the only fork-free block forma
 ## 4. Solving `v2` Coinstake TxID Collisions (No Fork)
 
 ### The Problem
-`v2+` transactions omit `nTime` from serialization and sighash (`src/primitives/transaction.h:234-237, 279-280`, `src/script/interpreter.cpp:1334-1337, 1611-1614`). With deterministic RFC6979 signatures, retrying the same UTXO after an orphan produced the **exact same txid**. *(See `agent/SegWitTxv2Coinstake.md`.)*
+`v2+` transactions omit `nTime` from serialization and sighash (`src/primitives/transaction.h:234-237, 279-280`, `src/script/interpreter.cpp:1334-1337, 1611-1614`). With deterministic RFC6979 signatures, retrying the same UTXO after an orphan produced the **exact same txid**. *(See `agent/Txv2Coinstake.md`.)*
 
 ### The Fix (3rd `OP_RETURN` Push)
 ```text
@@ -327,7 +327,7 @@ The `OP_RETURN` carrier avoids every one of these problems with zero fork.
 - `src/primitives/transaction.h:234-237, 279-280` — `nTime` stripped for `v2+` (signed `< 2`)
 - `src/script/interpreter.cpp:1334-1337, 1611-1614` — legacy & SegWit sighash strip `nTime` for `v2+`
 - `src/coins.cpp:128` — `AddCoins()` normalizes `coin.nTime = 0` for `v2+`
-- `agent/SegWitTxv2Coinstake.md` — full `v2` collision analysis
+- `agent/Txv2Coinstake.md` — full `v2` collision analysis
 
 ### Peercoin Reference
 - `../peercoin/src/kernel.cpp:695-710` — `CheckProofOfStake()` with `PrecomputedTransactionData`, witness, `P2SH | WITNESS`

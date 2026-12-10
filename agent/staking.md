@@ -68,7 +68,7 @@ vout[4]: devfund                         ← if enabled
 ### 6. Signing (staking.cpp:488-513)
 
 - **Legacy**: Uses `SignSignature(*GetLegacyScriptPubKeyMan(), ...)` to sign each coinstake input (line 494)
-- **Descriptor**: Uses `wallet.SignTransaction()` which signs via descriptor providers (line 511). The wallet saves `txNew.nTime` before signing and restores it after (lines 510-512), because `SignTransaction` zeroes `nTime` for v2 transactions — see `agent/SegWitTxv2Coinstake.md` for the txid-collision implications and the OP_RETURN carrier fix.
+- **Descriptor**: Uses `wallet.SignTransaction()` which signs via descriptor providers (line 511). The wallet saves `txNew.nTime` before signing and restores it after (lines 510-512), because `SignTransaction` zeroes `nTime` for v2 transactions — see `agent/Txv2Coinstake.md` for the txid-collision implications and the OP_RETURN carrier fix.
 
 ### 7. Block Signing (SignBlock, miner.cpp:654-696)
 
@@ -203,7 +203,7 @@ None of these are on the staking hot path.
 ## Key Observations
 
 1. **All kernel types use the same SignKey pubkey for the carrier** — the block-signing pubkey is always from the `destination` parameter (`"SignKey"` address), regardless of kernel type.
-2. **`vout[1]` is always OP_RETURN carrier** (never P2PK). `vout[2]` is the reward with the kernel's native script type. The timestamp appended to the carrier is **not needed for consensus** — `CheckBlockSignature` reads only 2 `GetOp` calls (OP_RETURN + pubkey) and ignores the 3rd push. The timestamp exists purely as a defensive measure against the v2 txid collision edge case (orphan + retry from same UTXO). See `agent/SegWitTxv2Coinstake.md`.
+2. **`vout[1]` is always OP_RETURN carrier** (never P2PK). `vout[2]` is the reward with the kernel's native script type. The timestamp appended to the carrier is **not needed for consensus** — `CheckBlockSignature` reads only 2 `GetOp` calls (OP_RETURN + pubkey) and ignores the 3rd push. The timestamp exists purely as a defensive measure against the v2 txid collision edge case (orphan + retry from same UTXO). See `agent/Txv2Coinstake.md`.
 3. **The `"SignKey"` address book entry** (with `AddressPurpose::SIGNKEY`) specifies the block-signing pubkey and is the sole carrier source. This is Blackcoin-specific — Peercoin uses a simple string label `"mintkey"` with no dedicated `AddressPurpose` enum value (Peercoin's `AddressPurpose` only has RECEIVE/SEND/REFUND). See `agent/P2PKMigration.md` for the full comparison.
 4. **`bMinterKey` flag removed** — all kernel types produce the same carrier + reward layout. **Input combining is universal** — all four supported kernel types combine same-type UTXOs matching `scriptPubKeyKernel`. Additionally, P2PKH kernels sweep legacy P2PK reward UTXOs (pre-carrier era) via `scriptPubKeyP2PK` gated by `combineP2PK` at `staking.cpp:399`. The `nTimeSmart` guard at `staking.cpp:427` prevents `bad-txns-time-earlier-than-input` consensus violations.
 5. **`COutPoint` comparison fix (June 29)** — the combining guard at `staking.cpp:414` was `pcoin.first->GetHash() != txNew.vin[0].prevout.hash`, which compared only the tx hash. This rejected **all** other outputs from the kernel's parent transaction — for example, an `optimizeutxoset` creating 42 identical P2WPKH outputs would only combine one with the kernel (others from the same tx were skipped). Fixed to compare the full outpoint: `COutPoint(pcoin.first->GetHash(), pcoin.second) != txNew.vin[0].prevout`. This affects all kernel types (P2PK, P2PKH, P2WPKH, P2TR).
@@ -302,7 +302,7 @@ if (whichType == TxoutType::PUBKEY) {
 This only accepts PUBKEY type. For P2PKH, it would need to recover the pubkey from a compact signature.
 
 **Alternative: OP_RETURN mechanism (implemented)**:
-Instead of P2PKH in `vout[1]`, the existing OP_RETURN carrier path (`validation.cpp:3876-3893`) extracts the pubkey from `OP_RETURN <pubkey> [message]` and verifies against it. This is consensus-valid today — no fork needed. Regtest verification (see `agent/SegWitTxv2Coinstake.md` for full proof) confirms OP_RETURN carrier with timestamp works for all kernel/wallet combinations.
+Instead of P2PKH in `vout[1]`, the existing OP_RETURN carrier path (`validation.cpp:3876-3893`) extracts the pubkey from `OP_RETURN <pubkey> [message]` and verifies against it. This is consensus-valid today — no fork needed. Regtest verification (see `agent/Txv2Coinstake.md` for full proof) confirms OP_RETURN carrier with timestamp works for all kernel/wallet combinations.
 
 ## Peercoin Comparison
 

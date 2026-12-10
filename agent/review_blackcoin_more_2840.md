@@ -525,7 +525,7 @@ The P2WPKH/P2TR signature verification soft fork does **not** depend on Taproot 
 | `agent/StakerTimingRefactor.md` | Single-responsibility timing design (MsUntilNextWindow) |
 | `agent/SafetyBump.md` | Wake/sleep design, timer guard, pos_timio |
 | `agent/P2TRSigningFix.md` | SCRIPT_VERIFY_TAPROOT missing flag, P2TR signing flow |
-| `agent/SegWitTxv2Coinstake.md` | v2 txid collision analysis, OP_RETURN timestamp fix |
+| `agent/Txv2Coinstake.md` | v2 txid collision analysis, OP_RETURN timestamp fix |
 | `agent/P2PKMigration.md` | P2PK→P2PKH/P2WPKH/P2TR migration, compatibility matrix |
 | `agent/CoinStatsIndexOptimization.md` | nTime recovery, MuHash format change, index rebuild |
 | `agent/qtum_comparison.md` | Qtum vs Blackcoin staking architecture comparison |
@@ -809,7 +809,7 @@ These architectural differences vs Qtum/Peercoin are acknowledged and documented
 
 Qtum has `setStakeSeen` (`COutPoint, uint32_t` set) to reject duplicate stakes at the block header level. Blackcoin mitigates the txid collision via the OP_RETURN timestamp carrier instead. Both approaches could coexist, but the OP_RETURN fix addresses the collision at the txid level which is sufficient for Blackcoin's use case.
 
-**Reference**: `agent/SegWitTxv2Coinstake.md` §Option A, `agent/qtum_comparison.md` §5
+**Reference**: `agent/Txv2Coinstake.md` §Option A, `agent/qtum_comparison.md` §5
 
 ### 12.2 No delegation support
 

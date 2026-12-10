@@ -1300,6 +1300,6 @@ The clean solution was to **not include `nTime` in the muhash at all**. The coin
 ### Related documents
 
 - `agent/CoinStatsIndexOptimization.md` — Detailed history and implementation of coinstake awareness
-- `agent/SegWitTxv2Coinstake.md` — SegWit v2 coinstake txid collision analysis
+- `agent/Txv2Coinstake.md` — v2 coinstake txid collision analysis
 - `agent/P2PKMigration.md` — P2PK migration plan
 | `GetMinFee()` | `consensus/tx_verify.cpp:225-248` | Minimum fee for given time | `CheckTxInputs`, `PreChecks`, wallet fee estimation |
