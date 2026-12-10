@@ -1,217 +1,198 @@
 # Pre-Header Sync (`HeadersSyncState`) Diagnosis & Optimization Plan
 
 **Target:** `blackcoin-more-284` (`v28.x-dev`, v28.4.2) — with backport notes for `blackcoin-more-262` (`26.x`)  
-**Scope:** Initial header pre-synchronization (`PRESYNC` → `REDOWNLOAD`), peer eviction/timeout interactions, and sync speed across **Mainnet** (PoW `1..10,000`, PoS `10,001+`), **Testnet** (PoW + PoS active), and **Regtest** (PoW + PoS active).
+**Scope:** Initial header pre-synchronization (`PRESYNC` → `REDOWNLOAD`), peer eviction/timeout interactions, V1 Scrypt header hashing cost, and sync speed across **Mainnet** (PoW `1..10,000`, V1 PoS `10,001..319,001`, V2+ PoS `319,002+`), **Testnet** (PoW + PoS active), and **Regtest** (PoW + PoS active).
 
 ---
 
 ## 1. Executive Summary
 
-During a fresh IBD from genesis, Blackcoin nodes frequently experience **very slow header pre-sync that repeatedly aborts and restarts from height 0**.
+Live fresh mainnet IBDs on `blackcoin-more-284` (v28.4.2, Apple Silicon arm64 with `arm_shani`, `-debug=net`, 2026-12-10) exposed **five compounding bottlenecks/bugs** that make initial header sync take **35–60+ minutes** and repeatedly evict/restart peers — whereas **Bitcoin Core**, **Peercoin**, and **Qtum** complete pre-sync in **1–5 minutes**:
 
-This happens because Bitcoin Core's `HeadersSyncState` and outbound peer-eviction timers were tuned for **~900k headers** at **600s block spacing**, whereas Blackcoin Mainnet has **~6.14M headers (~7× more)** at **64s block spacing (~9.4× faster)** — and Testnet has **~3.06M headers** at 64s spacing with active PoW.
-
-Specifically:
-1. **Two-pass download math:** `PRESYNC` (~3,072 round-trips) + `REDOWNLOAD` (~3,072 round-trips) = **~6,144 sequential `GETHEADERS`/`HEADERS` round-trips** (~12.3M headers, ~1.08 GB of header traffic, hashing the 10k Scrypt PoW headers twice). At 350–500ms RTT, `PRESYNC` alone takes **18–26 minutes**.
-2. **Three bugs in `src/net_processing.cpp` actively kill or abort `PRESYNC` before it finishes:**
-   - `ConsiderEviction()` disconnects the syncing peer after **22 minutes** (and sends an empty `GETHEADERS` locator from `Genesis->pprev == nullptr`).
-   - `NetMsgType::INV` (firing every **64s** on each new PoS block) spins up simultaneous `PRESYNC` loops on **all 16 outbound peers** *and* aborts an active `PRESYNC` with `non-continuous headers` if that peer ever pauses > 2 min.
-   - `TipMayBeStale()` fires after just **3.2 minutes** (`3 × 64s`) while `mapBlocksInFlight.empty()` is true during `PRESYNC`, triggering extra-peer churn and `EvictExtraOutboundPeers()` against unprotected presync peers.
+1. **Bug 1 (`ConsiderEviction` 22-min kill — confirmed live to the second):** Kills the initial sync peer (`peer=0` / `peer=1`) at +22m02s (`Disconnecting outbound peer X for old chain, best known block = <none>`) after sending a bogus empty `GETHEADERS` from `Genesis->pprev == nullptr`.
+2. **Bug 2 (`NetMsgType::INV` 18-peer presync stampede — confirmed live):** With 64s blocks and `16 + 2` outbound slots, incoming block `INV`s launch simultaneous `PRESYNC` loops on **all 18 outbound peers** (up to 20 total peers across churn = **~100M+ headers / ~8.5 GB** fetched in parallel), plus can abort an active presync with `non-continuous headers` after any >2-min lull.
+3. **Bug 3 (`TipMayBeStale` 3.2-min churn — confirmed live 6× per run):** Fires every ~4.5 min during presync (`Potential stale tip detected`), opening extra outbound peers and running `EvictExtraOutboundPeers()` against unprotected presync peers (caught killing `peer=21` 32s after starting `PRESYNC`).
+4. **Bug 4 (6× redundant V1 Scrypt hashing on heights `0..319,002` — confirmed live):** Unlike Bitcoin, Peercoin, and Qtum (which use hardware SHA256d for `GetHash()` from block 0), Blackcoin's `CBlockHeader::GetHash()` (`src/primitives/block.cpp:14-19`) calls **`scrypt_1024_1_1_256`** for all V1 headers (`nVersion <= 6`, heights `0..319,002`). During `REDOWNLOAD`, every V1 header is Scrypt-hashed **6 separate times** on the single `ThreadMessageHandler` thread (~3s pure CPU per 2,000-header batch per peer → **~350 hdr/s** with 2 concurrent redownloaders, snapping **25× faster** to **~9,300 hdr/s** the instant height crosses `319,002`).
+5. **Bug 5 (Uncoordinated duplicate `REDOWNLOAD` & lingering `PRESYNC` peers — confirmed live):** Because `m_best_header->nChainWork` stays below `nMinimumChainWork` until pass 2 finishes, the `NET-9` fast-forward (`net_processing.cpp:3414`) cannot fire while `peer=3` is at `3%` of `REDOWNLOAD`. All ~16 other peers keep presyncing and entering duplicate `REDOWNLOAD`s (`peer=3` + `peer=7` simultaneously grinding `6×` Scrypt on `0..319,002`).
 
 > [!NOTE]
-> **PoW on Testnet & Regtest:** Because PoW mining remains active on Testnet (`nLastPOWBlock = 0x7fffffff`, `nMinimumChainWork` set at block `3,056,000`) and Regtest (as well as Mainnet blocks `1..10,000`), any optimization plan must preserve PoW header-DoS protection on those networks rather than blindly deleting `HeadersSyncState`.
+> **PoW on Testnet & Regtest:** Because PoW mining remains active on Testnet (`nLastPOWBlock = 0x7fffffff`, `nMinimumChainWork` set at block `3,056,000`) and Regtest (as well as Mainnet blocks `1..10,000`), we must keep `HeadersSyncState` enabled rather than removing it, and fix these 5 concrete issues directly.
 
 ---
 
-## 2. Root-Cause Analysis (Verified in Source)
+## 2. Why Bitcoin, Peercoin, and Qtum Are Blazing Fast (and Blackcoin Isn't)
 
-### 2.1 Round-Trip Math: Bitcoin vs. Blackcoin
+Verified directly against local `bitcoin-core-284`, `peercoin`, and `qtum` source trees:
 
-| Metric | Bitcoin Core 28.4 | Blackcoin Mainnet | Blackcoin Testnet |
-| :--- | ---: | ---: | ---: |
-| Target block spacing | `600s` | `64s` | `64s` |
-| Chain height (Dec 2026) | ~900,000 | ~6,144,000 | ~3,060,000 |
-| `PRESYNC` round-trips (`2,000` hdr/msg) | ~450 | ~3,066 | ~1,528 |
-| `PRESYNC` + `REDOWNLOAD` total round-trips | ~900 | ~6,144 | ~3,060 |
-| Time @ `100ms` RTT (both passes) | ~1.5 min | ~10.2 min | ~5.1 min |
-| Time @ `350ms` RTT (`PRESYNC` alone / both) | 2.6 / 5.2 min | **17.9 / 35.8 min** | 8.9 / 17.8 min |
-| Time @ `500ms` RTT / Tor (`PRESYNC` alone / both) | 3.8 / 7.5 min | **25.6 / 51.2 min** | 12.7 / 25.5 min |
-| `m_headers_sync_timeout` budget (`net_processing.cpp:6322`) | ~30 min | **~120 min** | ~120 min |
-| `ConsiderEviction()` cutoff (`CHAIN_SYNC_TIMEOUT + 2m`) | 22 min | **22 min (kills peer!)** | 22 min |
-| `TipMayBeStale()` threshold (`3 × nTargetSpacing`) | 30 min | **3.2 min (192s!)** | **3.2 min (192s!)** |
+| Factor | Bitcoin Core 28.4 | Peercoin | Qtum | **Blackcoin More 28.4** |
+| :--- | :--- | :--- | :--- | :--- |
+| **`CBlockHeader::GetHash()`** | **SHA256d** (HW SHA-NI / `arm_shani`, ~0.1ms / 2k hdr) | **SHA256d** (`NO_POSMARKER`, HW ~0.1ms / 2k hdr) | **SHA256d** (`HashWriter`, HW ~0.1ms / 2k hdr) | **Scrypt (`scrypt_1024_1_1_256`)** for all **319,002** V1 headers (`nVersion <= 6`); **~1×/hdr in `PRESYNC`, 6×/hdr in `REDOWNLOAD`** (~3s CPU / 2k batch!) |
+| **Chain height (`nMinimumChainWork`)** | ~900,000 (~450 round-trips) | **~750,000** (~375 round-trips) | ~4,300,000 (~2,150 round-trips) | **~6,132,000** (~3,066 round-trips — **7× Bitcoin, 8× Peercoin**) |
+| **Block spacing (`INV` frequency)** | **600s (10 min)** → 0–1 `INV` during entire 1–2 min presync | **600s (10 min)** → 0 `INV`s during ~1 min presync | 32s post-RBT (128s earlier), *but* 0 Scrypt & 8 slots | **64s** → launches a new `PRESYNC` peer every minute until all **18** outbound peers pile on |
+| **Outbound full-relay slots (`net.h`)** | `8` | `8` | `8` | **`16`** (+ `2` block-relay = **18 concurrent presync streams** = 9M+ Scrypt hashes on 1 thread!) |
+| **`STALE_CHECK_INTERVAL` / `TipMayBeStale`** | `10 min` / `30 min` — never fires during 2-min presync | `10 min` / `30 min` — never fires | `10 min` — rarely fires | **`256s` (4.2 min) / `192s` (3.2 min)** — fires every ~4.5 min & evicts extra peers every 45s |
+| **Finishes `PRESYNC` under 20-min `CHAIN_SYNC_TIMEOUT`?** | **Always** (~1–2 min ≪ 20 min) | **Always** (~1 min ≪ 20 min) | **Usually** (pure SHA256d, 0ms CPU, 30% shorter chain) | **NO** — Scrypt + 18-peer pileup + 6.13M height pushes initial peer past **22 min**, triggering `ConsiderEviction()` kill |
 
-### 2.2 Bug 1 — `ConsiderEviction()` Kills Honest Peers Mid-`PRESYNC` at 22 Minutes
-- **Location:** `src/net_processing.cpp:5827-5885` (`262`: `src/net_processing.cpp:5423-5478`)
-- **Mechanism:**
-  1. During the entire `PRESYNC` phase, `ProcessHeadersMessage()` returns early at `src/net_processing.cpp:3458-3460` (`if (headers.empty()) return;`), so `UpdatePeerStateForReceivedHeaders()` is never called and `state.pindexBestKnownBlock` remains `nullptr`.
-  2. `state.fSyncStarted` is already `true` (`net_processing.cpp:6321`), and `state.m_chain_sync.m_protect` is `false`.
-  3. On the first call to `ConsiderEviction()`, `m_timeout` is set to `now + CHAIN_SYNC_TIMEOUT` (`20min`) with `m_work_header = m_chainman.ActiveChain().Tip()` (Genesis).
-  4. At `t = 20min`, `ConsiderEviction()` executes:
-     ```cpp
-     MaybeSendGetHeaders(pto, GetLocator(state.m_chain_sync.m_work_header->pprev), peer);
-     ```
-     When `m_work_header` is Genesis, `Genesis->pprev` is `nullptr`. `GetLocator(nullptr)` returns an **empty locator**, which the remote peer silently ignores (`net_processing.cpp:4843-4846`, `LookupBlockIndex(uint256{}) == nullptr`).
-  5. At `t = 22min` (`+ HEADERS_RESPONSE_TIME`), line 5864 disconnects the actively syncing peer:
-     `Disconnecting outbound peer X for old chain, best known block = <none>`.
-  6. All 22 minutes of presync progress are discarded, and sync restarts from height 0 on the next peer — creating an **infinite restart loop** on any peer with `>= ~350–400ms` RTT or Tor.
-
-### 2.3 Bug 2 — `NetMsgType::INV` (Every 64s) Piles On All 16 Peers & Aborts Presync on Any 2-Min Lull
-- **Location:** `src/net_processing.cpp:4634-4660` (`262`: `src/net_processing.cpp:4255-4265`)
-- **Mechanism (two distinct failures from the same `if` block):**
-  1. **16-peer presync stampede:** Every time a new block is staked (~every 64s), peers announce it via `MSG_BLOCK` `INV`. Because `*best_block != m_last_block_inv_triggering_headers_sync`, line 4646 starts a fresh `GETHEADERS(Genesis)` → `HeadersSyncState` on **one additional outbound peer per block**. Within ~15 minutes of a slow IBD, **all 16 outbound peers** are simultaneously running independent 6.14M-header `PRESYNC` loops, competing for CPU, memory, and bandwidth.
-  2. **Spurious `non-continuous headers` abort on active presync peer:** Line 4646 starts with `if (state.fSyncStarted || ...)`. If our active presync peer ever takes slightly longer than `HEADERS_RESPONSE_TIME` (`2min`) on a single batch, the next 64s block `INV` triggers `MaybeSendGetHeaders(pfrom, GetLocator(m_chainman.m_best_header), *peer)` — where `m_best_header` is still **Genesis (height 0)**! The peer responds with headers `1..2000`, which hits `headers[0].hashPrevBlock != m_last_header_received.GetHash()` in `HeadersSyncState::ValidateAndStoreHeadersCommitments()` (`src/headerssync.cpp:149-156`), logging:
-     `Initial headers sync aborted with peer=X: non-continuous headers at height=... (presync phase)`
-     and immediately falls through to `TryLowWorkHeadersSync()` starting all over at height 0.
-
-### 2.4 Bug 3 — `TipMayBeStale()` (3.2 min) & `EvictExtraOutboundPeers()` Churn Presync Peers
-- **Locations:** `src/net_processing.cpp:1639-1647`, `5934-6015` (`262`: `1469-1477`, `5480-5605`)
-- **Mechanism:**
-  1. `TipMayBeStale()` checks `m_last_tip_update < now - 3 * nTargetSpacing && mapBlocksInFlight.empty()`.
-  2. At Blackcoin's 64s spacing, `3 * 64s = 192s` (**3.2 minutes** vs. 30 minutes in Bitcoin Core). Because `mapBlocksInFlight` is always empty during `PRESYNC`, `CheckForStaleTipAndEvictPeers()` declares `"Potential stale tip detected"` every 4.2 minutes (`STALE_CHECK_INTERVAL = 256s`) and opens extra outbound connections.
-  3. 45s later, `EvictExtraOutboundPeers()` runs while all presyncing peers have `m_protect == false`, `vBlocksInFlight.empty() == true`, and `m_last_block_announcement == 0`. Whenever an active presync peer is evicted (or disconnects), `m_headers_presync_bestpeer` falls back to a slower peer behind it, causing the reported presync height/percentage to visibly jump backwards.
-
-### 2.5 Secondary Issues & Security Reality Check
-- **`m_max_commitments` uses Bitcoin's PoW 6-blocks/s formula** (`src/headerssync.cpp:44`): allows ~4.26M commitments (~2.42B headers, ~530 KB/peer) vs. Qtum's PoS timestamp-mask formula `(elapsed + MAX_FUTURE_BLOCK_TIME) / 16 + nLastPOWBlock` (~44k commitments, ~5.5 KB/peer). Not causing restarts, just ~100× looser than needed.
-- **Progress UX jump (`99.8%` → `0.1%`):** During `REDOWNLOAD`, `stats.second` is `std::nullopt` (`net_processing.cpp:3118-3121`) and `PopHeadersReadyForAcceptance()` buffers the first `10,071` headers (`REDOWNLOAD_BUFFER_SIZE`), so logs/GUI climb `0% → 99.8%` in `PRESYNC`, pause, then reset to `0.1%` as accepted headers start from height 1.
-- **PoS vs. PoW Anti-DoS Nuance:**
-  - On **PoW** (Testnet, Regtest, Mainnet `1..10,000`), `CheckProofOfWork()` verifies unforgeable Scrypt work per header, so `HeadersSyncState` provides genuine low-work header-DoS protection.
-  - On **PoS** (Mainnet `10,001+`), headers carry no verifiable stake proof until full blocks + UTXOs are validated; real PoS header-DoS defense comes primarily from `HeaderSpamFilter` + hardcoded checkpoints (`GetLastCheckpoint`) + `nMaxReorganizationDepth` (`500`).
+**Bottom line:** Bitcoin, Peercoin, and Qtum never hit *any* of these cliffs because their `GetHash()` is pure hardware SHA256d (~0ms CPU per batch), their outbound count is 8, `STALE_CHECK_INTERVAL` is `10min`, and (for Bitcoin/Peercoin) presync finishes in 1–2 minutes before a single block `INV` or timer even fires. Blackcoin combines **Scrypt `GetHash()` × 6 calls × 18 peers × 6.14M headers × 64s `INV`s × 3.2-min stale-tip checks**.
 
 ---
 
-## 3. Diagnostic Verification (`debug.log`)
+## 3. Live Test Evidence (2026-12-10, Mainnet, Fresh Datadir)
 
-Before or after applying fixes, run this on a fresh IBD log to see which exact abort/eviction trigger(s) fired:
+Three live fresh runs on `v28.4.2` (release build, macOS arm64, `arm_shani`) directly reproduced every finding:
 
-```bash
-grep -E "Initial headers sync|Disconnecting outbound|disconnecting extra|Potential stale|Timeout downloading headers" debug.log | tail -n 50
-```
-
-Expected signatures per root cause:
-- `Disconnecting outbound peer X for old chain, best known block = <none>` → **Bug 1 (`ConsiderEviction`)**
-- `Initial headers sync aborted with peer=X: non-continuous headers` → **Bug 2 (`INV` injecting `GETHEADERS(Genesis)`)**
-- Multiple `Initial headers sync started with peer=...` within minutes → **Bug 2 (16-peer `INV` pileup)**
-- `Potential stale tip detected` + `disconnecting extra outbound peer=` during presync → **Bug 3 (`TipMayBeStale` / `EvictExtraOutboundPeers`)**
-- `Initial headers sync aborted with peer=X: incomplete headers message` → **Remote peer itself is unsynced / lagging** (normal abort, should move to next peer quickly)
-- `Initial headers sync aborted with peer=X: invalid difficulty transition` → **`PermittedDifficultyTransition()` mismatch** (would indicate a `pow.cpp` rule bug if seen on an honest chain)
+| Event | Observed Log Evidence | Confirmed Cause |
+| :--- | :--- | :--- |
+| **Bug 1 (`ConsiderEviction` kill)** | Run 1 (`20:25:11Z`, +22m02s): `Disconnecting outbound peer 1 for old chain, best known block = <none>`<br>Run 3 (`21:15:13Z` → `21:17:14Z`, +20m01s / +22m02s): `sending getheaders to outbound peer=0 to verify chain work (current best known block:<none>, benchmark blockhash: 000001faef... [Genesis])` → `Disconnecting outbound peer 0 for old chain, best known block = <none>` → immediately launched `peer=26` from height 0.<br>**Confirmed honest peer:** `peer=0` in Run 3 was `/Blackcoin More:28.4.1/` (`blocks=6144342`, valid chain) — proving `"for old chain"` is a **false kill**, not a forked peer. | `ConsiderEviction()` ignores active `peer.m_headers_sync` and sends `GetLocator(Genesis->pprev = nullptr)` |
+| **Bug 2 (`INV` 18-peer stampede)** | Run 2: **17 peers** launched `PRESYNC` within 11 min.<br>Run 3: **all 18 outbound peers** (20 total with churn) launched `PRESYNC` from height 0 within 13 min (`peer=0, 3, 8, 7, 5, 9, 18, 16, 2, 10, 14, 11, 12, 13, 15, 6, 17, 4, 25, 26`), degrading speed from `2,600` → `1,125` hdr/s.<br>**Forked-peer `INV` amplifier:** In Run 3, **18 of 32 connected peers** were forked `/Blackcoin:30.1.7/` nodes on the double-fee hard-fork chain (`blocks=6144376..6144407` vs. `6144342..6144371` on `28.4.1`/`28.4.2`/`26.2.1`). Both chains share identical headers `0..fork_height` (past `6,132,000`) and both broadcast block `INV`s every ~64s — **doubling the `INV` rate (~every 30s)** so 11 of the 20 presync peers were forked nodes.<br>**Crucial nuance:** In both Run 1 and Run 2, the *first* peer (`peer=1` at 1.5–2.2k hdr/s, `peer=0` at 3.5k hdr/s) was **3–4× slower** than a later peer (`peer=6` at 9k hdr/s) — proving a cap of **`2–3`** (not `1`) is optimal. | Uncapped `NetMsgType::INV` `GETHEADERS(m_best_header)` every 64s block (~30s with active fork) |
+| **Bug 3 (`TipMayBeStale` churn)** | Fired every ~4.5 min (`270s`, `315s`, `540s`, `585s`, `855s`, `1125s`, `1395s`, `1667s`, `1938s`), evicting `peer=18, 19, 20, 21, 22, 23, 24, 27, 28, 29` — including killing `peer=21` 32s after it started `PRESYNC` (`20:50:24Z` → `20:50:56Z`). | `TipMayBeStale()` triggers at `3 × 64s = 192s` when `mapBlocksInFlight.empty()` |
+| **Bug 4 (6× V1 Scrypt `GetHash()` bottleneck)** | Run 3 (`21:23:05Z → 21:23:08Z`): `received: headers (172003 bytes) peer=3` → **+2s CPU** → `sending getheaders peer=3` → **+1s CPU** → `Synchronizing blockheaders, height: 65929`. With `peer=3` + `peer=7` both in `REDOWNLOAD`, rate crawled at **~350–386 hdr/s** (`5–7s/batch`) on `0..319,002`.<br>Run 2 (starting at `331,929`, past V2 `319,002`): **`REDOWNLOAD` ran at `9,300 hdr/s`** (~0.2s/batch, **25× faster**!). | `CBlockHeader::GetHash()` runs `scrypt_1024_1_1_256` for `nVersion <= 6` and is called **6× per header** during `REDOWNLOAD` |
+| **Bug 5 (Duplicate `REDOWNLOAD` & lingering `PRESYNC`)** | Run 3: `peer=3` entered `REDOWNLOAD` at `21:20:10Z`; `peer=7` also entered `REDOWNLOAD` at `21:21:53Z` while ~16 other peers kept presyncing. Once `peer=3` crossed `319,002` it sped up to ~1s/batch (`547k → 559k`) — then at `21:33:19Z` a **3rd peer (`peer=2`)** entered duplicate `REDOWNLOAD` from height `0` and **immediately choked `peer=3` back down to 5s/batch (`559k → 561k`)** via V1 Scrypt contention on `ThreadMessageHandler`.<br>Run 1: When Peer #1's `REDOWNLOAD` aborted at `311,929` (`20:31:40Z`), logs/GUI snapped from `4.87%` back to `Pre-synchronizing 91.18%` and redownloaded `0..311,929` a second time. | Zero cross-peer coordination between `HeadersSyncState` objects; `NET-9` fast-forward only triggers once `m_best_header->nChainWork >= min_work` |
 
 ---
 
-## 4. Options & Choices
+## 4. Detailed Root-Cause Breakdown (Exact Source Lines)
 
-### Option 1 (Recommended Baseline): Fix All 3 Restart Bugs + Cap Concurrent Presyncs
-Keep `HeadersSyncState` fully intact across Mainnet, Testnet, and Regtest, and fix the 4 interactions in `src/net_processing.cpp`:
+### 4.1 Bug 1 — `ConsiderEviction()` Kills Honest Peers Mid-`PRESYNC` at 22 Minutes
+- **Locations:** `284`: `src/net_processing.cpp:5827-5885` (`262`: `5423-5478`)
+- During `PRESYNC`, `ProcessHeadersMessage()` returns early (`net_processing.cpp:3458-3460`), so `pindexBestKnownBlock` stays `nullptr` while `state.fSyncStarted == true`.
+- At `t = 20min`, line 5872 calls `MaybeSendGetHeaders(pto, GetLocator(state.m_chain_sync.m_work_header->pprev), peer)`. For Genesis, `pprev == nullptr`, sending an empty locator that the peer ignores (`net_processing.cpp:4843-4846`).
+- At `t = 22min`, line 5864 disconnects the peer (`best known block = <none>`), wasting 22 min and restarting from height 0 on a new peer.
+- **Misleading log message:** `"for old chain"` does **not** mean the peer is on a fork when `best known block = <none>` and `benchmark blockhash` is Genesis (`000001faef...`) — a genuinely forked/lagging peer post-IBD logs a real block hash (its fork point or stale tip), not `<none>`.
 
-1. **`ConsiderEviction()` (`net_processing.cpp:5833`):** Skip eviction (and keep `m_timeout` reset/paused) while `peer.m_headers_sync != nullptr`. Let `m_headers_sync_timeout` (~2h budget, already scaled by `nTargetSpacing`) handle genuinely dead header-sync peers. Also guard `m_work_header->pprev` fallback (`m_work_header->pprev ? m_work_header->pprev : m_work_header`) so `GetLocator(nullptr)` is never sent.
-2. **`NetMsgType::INV` — never interrupt active presync (`net_processing.cpp:4646`):** If `peer->m_headers_sync != nullptr`, skip sending `GETHEADERS(m_best_header)` on incoming block `INV`s.
-3. **`NetMsgType::INV` — cap concurrent presync peers (`net_processing.cpp:4646`):** Only allow `!state.fSyncStarted` `INV`-triggered header syncs when active presync peers `< MAX_CONCURRENT_HEADERS_PRESYNC` (recommended: **2** — 1 primary + 1 backup in case primary stalls, instead of all 16 fighting over bandwidth).
-4. **`TipMayBeStale()` & `EvictExtraOutboundPeers()` (`net_processing.cpp:1646`, `5950-5975`):**
-   - Return `false` from `TipMayBeStale()` while any peer is actively in `HeadersSyncState` (`!m_headers_presync_stats.empty()`), OR skip evicting peers that have an active entry in `m_headers_presync_stats` inside `EvictExtraOutboundPeers()` (recommended: **do both**).
+### 4.2 Bug 2 — `NetMsgType::INV` (Every 64s) Stampede & Spurious Abort
+- **Locations:** `284`: `src/net_processing.cpp:4634-4660` (`262`: `4255-4265`)
+- **Stampede:** Every 64s block `INV` starts a fresh `GETHEADERS(m_best_header)` → `HeadersSyncState` on another outbound peer until all 18 outbound peers are presyncing concurrently. With forked `30.1.x` / `26.2.0` / `28.4.0` double-fee peers also broadcasting blocks every ~64s, distinct `INV`s arrive ~every 30s and fill all 18 slots even faster.
+- **Spurious abort:** Because line 4646 checks `if (state.fSyncStarted || ...)`, if the initial sync peer ever pauses > `HEADERS_RESPONSE_TIME` (`2min`), the next 64s `INV` sends `GETHEADERS(Genesis)` to it, causing `HeadersSyncState` to abort with `non-continuous headers` (`headerssync.cpp:149-156`) and restart from height 0.
+- **Fork resilience with a 2–3 peer cap:** Even if one of the 2–3 initial presync peers is on the double-fee fork, headers `0..fork_height` (well past `6,132,000`) are identical on both chains; once `REDOWNLOAD` passes `min_work`, valid-chain peers fast-forward straight to tip and supply the real-chain tip headers, while full-block validation rejects the invalid double-fee block and disconnects forked peers.
+
+### 4.3 Bug 3 — `TipMayBeStale()` (3.2 min) & `EvictExtraOutboundPeers()` Churn
+- **Locations:** `284`: `src/net_processing.cpp:1639-1647`, `5934-6015` (`262`: `1469-1477`, `5480-5605`)
+- `3 × 64s = 192s` (3.2 min) fires continuously while `mapBlocksInFlight.empty()` during `PRESYNC`, spinning up extra outbound peers and running `EvictExtraOutboundPeers()` against unprotected presync peers (`m_last_block_announcement == 0`).
+
+### 4.4 Bug 4 — 6× Redundant Scrypt `CBlockHeader::GetHash()` on V1 Headers (`0..319,002`)
+- **Locations:**
+  1. `src/primitives/block.cpp:14-19`: `GetHash()` calls `scrypt_1024_1_1_256` whenever `nVersion <= 6` (all 319,002 blocks before Protocol V2).
+  2. `src/net_processing.cpp:3079`: `CheckHeadersAreContinuous()` calls `header.GetHash()` (**Scrypt #1**).
+  3. `src/headerssync.cpp:276`: `ValidateAndStoreRedownloadedHeader()` calls `header.GetHash()` (**Scrypt #2**; plus `#2b` at line 264 on commitment heights).
+  4. `src/headerssync.cpp:292`: `PopHeadersReadyForAcceptance()` calls `ret.back().GetHash()` (**Scrypt #3**).
+  5. `src/validation.cpp:4459`: `AcceptBlockHeader()` calls `block.GetHash()` (**Scrypt #4**).
+  6. `src/validation.cpp:4317`: `ContextualCheckBlockHeader()` calls `block.GetHash()` for `CheckHardened()` (**Scrypt #5**).
+  7. `src/node/blockstorage.cpp:223`: `AddToBlockIndex()` calls `block.GetHash()` (**Scrypt #6**).
+- During `PRESYNC`, `CheckHeadersAreContinuous()` (`net_processing.cpp:3079`) runs **1× Scrypt per header** (`headerssync.cpp:149, 198, 307` only call `GetHash()` ~5 times per 2,000-header batch) — still multiplied by **18 concurrent peers** (~5.7M Scrypt hashes across `PRESYNC` alone, plus `~3.8M` per concurrent `REDOWNLOAD` peer!).
+- Note also: `HasValidProofOfWork()` (`validation.cpp:4212-4229`, calling `header.GetPoWHash()` at line `4227`) checks PoW on the first `10,000` PoW blocks in both `PRESYNC` and `REDOWNLOAD` (only 10k blocks = ~5s, whereas the 319,002 V1 `GetHash()` calls × 6 × multiple `REDOWNLOAD` peers cost **~12–15 minutes**!).
+- **Applies on Intel/AMD x86_64 too (even with SSE2):**
+  - Even with `--enable-sse2`, `scrypt_1024_1_1_256_sp_sse2()` (`src/crypto/scrypt-sse2.cpp:97-138`) is memory-hard (128 KiB scratchpad, 4,096 Salsa20/8 mixes + 2× software `PBKDF2_SHA256`, ~60–120 µs/hash — still **~1,000× slower** than hardware SHA256d, costing ~2–4 min single-threaded CPU per `REDOWNLOAD` peer at 6× calls).
+  - Furthermore, **`--enable-sse2` is disabled by default** in `configure.ac:265-269` (`use_sse2=no`), so default x86_64 builds fall back to scalar `scrypt_1024_1_1_256_sp_generic()` (~150–250 µs/hash), and ARM64 has no NEON Scrypt path. Eliminating the `6× → 1×` redundant calls (Option 2a) therefore yields a **5–6× V1 speedup on every architecture**.
+
+### 4.5 Bug 5 — Duplicate `REDOWNLOAD` & Uncoordinated `PRESYNC` Peers
+- **Locations:** `284`: `src/net_processing.cpp:3407-3439`, `3106-3150`, `src/headerssync.cpp:166-174`
+- When `peer=3` transitions from `PRESYNC` to `REDOWNLOAD`, `m_best_header` is still at height 0 (then `1..319,002`), far below `nMinimumChainWork`.
+- Other peers in `m_headers_presync_stats` keep running `PRESYNC` and entering duplicate `REDOWNLOAD`s (`peer=7` joined `REDOWNLOAD` 1m43s after `peer=3`), doubling Scrypt CPU and bandwidth contention on the single `ThreadMessageHandler` thread.
+
+### 4.6 Secondary Items
+- **`m_max_commitments` bound (`headerssync.cpp:44`):** Uses Bitcoin's `6 blocks/sec` formula (`~4.26M` commitments = ~530 KB/peer) vs. Qtum's PoS 16s-mask bound (`~44k` commitments = ~5.5 KB/peer on Mainnet).
+- **UX jump (`99.75% → 0.03%`):** `headerssync.cpp:173` logs `Initial headers sync transition` at `BCLog::NET` (invisible by default), so operators only see `Pre-synchronizing ... 99.75%` followed by `Synchronizing ... 0.03%`.
+- **Optional post-fork checkpoint (`chainparams.cpp`, separate from pre-sync):** Adding a hardcoded checkpoint after the double-fee hard-fork height would reject forked `30.1.x`/`26.2.0`/`28.4.0` headers immediately at header validation instead of waiting for full-block validation.
+
+---
+
+## 5. Why Previous Fixes Didn't Resolve This
+
+Several past commits touched header sync, timeouts, and anti-DoS validation, but none addressed the five root causes proven above:
+
+| Commit | What It Changed | What It Actually Fixed | Why Pre-Sync Still Stalled & Restarted |
+| :--- | :--- | :--- | :--- |
+| **`58b5f4e388`** (`net_processing.cpp`) | Shrunk `CHAIN_SYNC_TIMEOUT` (`20m → 512s`) and `STALE_CHECK_INTERVAL` (`10m → 256s`) for 64s blocks | Steady-state tip/peer responsiveness | **Made fresh IBD pre-sync worse:** cut eviction to ~10.5 min (impossible for 6.13M headers) and triggered `EvictExtraOutboundPeers()` every ~4.5 min mid-presync. |
+| **`559b6217e5`** (`NET-9`, `net_processing.cpp`) | 1) Restored `CHAIN_SYNC_TIMEOUT{20min}`<br>2) Gated `INV` fallback on `fPreferredDownload`<br>3) Fast-forwarded stale `HeadersSyncState` once `m_best_header >= min_work` | Stopped **inbound** peer storms and cleared stragglers **after** `REDOWNLOAD` finished (fixing post-presync block-IBD collapse) | Left **4 blind spots during pre-sync itself:**<br>• **22 min is still too short** under 18-peer + Scrypt load, and `ConsiderEviction()` still ignores `peer.m_headers_sync` and sends an empty `Genesis->pprev` locator.<br>• **All 18 outbound peers** (`16` full-relay + `2` block-relay) have `fPreferredDownload = true`, so every 64s `INV` still launched an 18-peer `PRESYNC` stampede.<br>• Fast-forward only triggers once `m_best_header >= min_work` (`6,132,000`), so it does **nothing** during `PRESYNC` or `1%–99%` of `REDOWNLOAD` (allowing `peer=7` and `peer=2` to enter duplicate `REDOWNLOAD`s at height `0` and choke `peer=3` via Scrypt).<br>• Left `STALE_CHECK_INTERVAL{256s}` unchanged. |
+| **`8c417e56c3`** (`headerssync.cpp`) | Restored `HEADER_COMMITMENT_PERIOD{568}` and `REDOWNLOAD_BUFFER_SIZE{10071}` | Commitment RAM & pre-validation ring-buffer sizing | Pure memory-tuning constants — zero effect on peer evictions, 18-peer `INV` pileup, or V1 Scrypt CPU. |
+| **`14459f0340`** (`NET-6`, `net_processing.cpp`) | Scaled `BLOCK_DOWNLOAD_TIMEOUT_BASE` (`64s → 256s`) and `PER_PEER` (`32s → 128s`) | Full-block download timeouts for slow/Tor peers | Applies only to **full block** downloads after header sync — not `PRESYNC` or `REDOWNLOAD`. |
+| **`078dfc8fd1`, `37169bdf67`, `02a7cf559e`, `5f1b33d6cf`** (`POS-2`) & **`07a8ff10eb`, `d2929f991e`, `136155aea1`** | Hardened `HasValidProofOfWork` / `PermittedDifficultyTransition`, bounded header spam filter memory, removed instant discouragement on `BLOCK_HEADER_SYNC` | Anti-DoS security, memory safety, and false peer bans | Security and correctness fixes — never touched `ConsiderEviction()`, `INV` concurrency, duplicate `REDOWNLOAD`, or the **6× V1 Scrypt `GetHash()`** bottleneck. |
+
+**Key takeaway:** Previous patches were applied without a full second-0 `-debug=net` profile of fresh mainnet IBD. None capped outbound `HeadersSyncState` concurrency, none shielded active `PRESYNC` peers from `ConsiderEviction()` / `TipMayBeStale()`, none prevented duplicate `REDOWNLOAD`s before `min_work`, and none eliminated the 6× V1 Scrypt hashing bottleneck.
+
+---
+
+## 6. Options & Choices
+
+### Option 1 (Recommended Core Fix): Fix Bugs 1, 2, 3, and 5 in `net_processing.cpp`
+Keep `HeadersSyncState` fully intact across Mainnet, Testnet, and Regtest, and fix peer lifecycle & coordination:
+1. **`ConsiderEviction()` (`net_processing.cpp:5833`):** Skip eviction while `peer.m_headers_sync != nullptr` (let `m_headers_sync_timeout` ~2h govern active header sync). Guard `m_work_header->pprev ? m_work_header->pprev : m_work_header` so `GetLocator(nullptr)` is never sent.
+2. **`NetMsgType::INV` (`net_processing.cpp:4646`):**
+   - Skip sending `GETHEADERS(m_best_header)` to any peer that already has `peer->m_headers_sync != nullptr`.
+   - Cap concurrent `INV`-triggered presync peers at **`MAX_CONCURRENT_HEADERS_PRESYNC = 2` (or `3`)** so a slow initial peer can still be overtaken by a fast backup without launching an 18-peer stampede.
+   - Skip starting *any* new `INV`-triggered presync if a peer is already actively in `REDOWNLOAD`.
+3. **`TipMayBeStale()` & `EvictExtraOutboundPeers()` (`net_processing.cpp:1646`, `5950-5975`):**
+   - Return `false` from `TipMayBeStale()` while any peer is in `m_headers_presync_stats`.
+   - Skip evicting any peer present in `m_headers_presync_stats` in `EvictExtraOutboundPeers()`.
+4. **Single-active-`REDOWNLOAD` coordination (Bug 5):**
+   - Track whether any peer is currently in `HeadersSyncState::State::REDOWNLOAD` (`NodeId m_headers_redownload_peer` or check `m_headers_presync_stats` where `!stats.second.has_value()`).
+   - Once 1 peer is actively in `REDOWNLOAD`, pause or abort other peers' `HeadersSyncState` (they will fast-forward straight to tip once `m_best_header` crosses `min_work`, and if the active redownloader disconnects/aborts, a fresh sync resumes immediately from `m_best_header`!).
 
 | Aspect | Assessment |
 | :--- | :--- |
-| **Stops restarts?** | **Yes** — eliminates all 3 restart/kill triggers + 16-peer pileup |
+| **Stops 22-min kills, stale-tip churn, 18-peer stampede, and duplicate `REDOWNLOAD`?** | **Yes (100%)** |
 | **Preserves Testnet/Regtest PoW DoS protection?** | **Yes (100%)** |
-| **Sync speed impact** | Still 2-pass (~12.3M headers on Mainnet), but runs uninterrupted at full single-peer speed without restarting or 16× contention |
-| **Risk / upstream divergence** | **Very Low** — localized to `src/net_processing.cpp`, zero protocol/validation changes, all upstream `headerssync` tests stay green |
+| **Risk** | **Very Low** — localized to `src/net_processing.cpp`, zero validation/wire changes |
 
 ---
 
-### Option 2 (Optional Add-On to Option 1): Tighten `HeadersSyncState` Bounds for PoS
-Combine Option 1 with small tuning improvements inside `src/headerssync.cpp`:
-- **2a — Tighter `m_max_commitments` (`headerssync.cpp:44`):** Match Qtum's formula on PoS-enabled chains (`(elapsed + MAX_FUTURE_BLOCK_TIME) / (nStakeTimestampMask + 1) + nLastPOWBlock` when `nLastPOWBlock != 0x7fffffff`, keeping the `6 blocks/sec` formula for Testnet/Regtest where PoW is unlimited). Shrinks worst-case per-peer commitment memory on Mainnet by ~100× (~530 KB → ~5.5 KB).
-- **2b — Progress reporting continuity during `REDOWNLOAD`:** Optionally keep reporting `REDOWNLOAD` progress in `ReportHeadersPresync` / logs (e.g. `"Downloading verified blockheaders..."`) so users don't think presync "restarted from 0%" when transitioning from `PRESYNC (99.8%)` to `REDOWNLOAD (0.1%)`.
+### Option 2 (Highly Recommended Add-On to Option 1): Eliminate 6× V1 Scrypt Hashing + Polish
+Combine Option 1 with targeted speed & clarity upgrades:
 
-| Aspect | Assessment |
-| :--- | :--- |
-| **Risk** | **Low** — `2a` is pure memory-cap tightening on Mainnet; `2b` is logging/UI only |
-| **Impact** | Prevents the visual illusion of a restart at `99.8% → 0.1%` and cuts per-peer presync memory cap |
-
----
-
-### Option 3 (Speed Optimization — Cuts Header Sync Time in Half): Checkpoint-Aware Single-Pass Sync
-Because Mainnet has a hardcoded checkpoint at height **`6,132,000`** (`chainparams.cpp:196`) and Testnet at **`3,056,000`** (`chainparams.cpp:305`), **100% of headers up to the last hardcoded checkpoint are already pinned to an exact cryptographic hash**.
-
-There are two ways to avoid downloading 6.13M headers *twice* without weakening DoS protection:
-
-- **Option 3A — Raise `MAX_HEADERS_RESULTS`?**  
-  **Not viable.** Changing `MAX_HEADERS_RESULTS` (`2000`) is a P2P wire-breaking change (peers enforce `nCount > MAX_HEADERS_RESULTS` → `Misbehaving` disconnect at `net_processing.cpp:5364`).
-- **Option 3B — Skip `HeadersSyncState` while syncing *below* `GetLastCheckpoint()` (or lower `m_minimum_required_work` / bypass presync for checkpoint-verified ancestors)?**  
-  **Careful — subtle DoS trade-off!**
-  - You cannot verify a header reaches the hardcoded checkpoint at `6,132,000` until you actually receive header `6,132,000` — an attacker could feed you a fake fork branching from height `5,000` and stop at height `6,131,999`, dumping `~6M` headers into `m_block_index` before hitting `6,132,000`!
-  - Even with checkpoints every ~500k–1M blocks (e.g. `5,805,000` → `5,930,110` → `6,132,000`), an attacker could still branch off after checkpoint $k$ and feed up to the gap size (`~200k–3M` headers) into `m_block_index` unless bounded by `HeaderSpamFilter` or checkpoints.
-  - On **Testnet** (PoW active, gap `2,865,000` → `3,056,000`), skipping `HeadersSyncState` would weaken PoW low-work header protection.
-  - **When 3B *can* be safe:** Only if paired with `-headerspamfilterduringibd=1` (currently `false` by default) or dense checkpoints + strict per-peer unverified-header limits — which is a much larger design change than Option 1.
-
-| Aspect | Assessment |
-| :--- | :--- |
-| **Sync speed impact** | **~2× faster** fresh IBD header sync (~6.14M headers instead of ~12.3M) |
-| **Risk** | **Medium–High** — reopens low-work header memory-flood window between hardcoded checkpoints unless carefully bounded; diverges from Bitcoin Core's anti-DoS model |
+- **2a — Eliminate redundant V1 Scrypt `GetHash()` calls (5–6× faster on `0..319,002`!):**
+  - Instead of re-running `scrypt_1024_1_1_256` 6 times per V1 header, either:
+    - **Approach 2a-i (Cleanest, zero struct-size change):** Pass precomputed `const uint256& hash` through `AcceptBlockHeader` → `ContextualCheckBlockHeader` → `AddToBlockIndex` (cuts 3 → 1 Scrypt in validation), and in `headerssync.cpp` pass/store the `uint256` computed during `CheckHeadersAreContinuous()` (or compute once per header in `ValidateAndStoreRedownloadedHeader` and avoid re-hashing in `PopHeadersReadyForAcceptance` by storing `hash` or passing `prev_hash` — cuts 3 → 1 Scrypt in net/headerssync).
+    - **Approach 2a-ii (Simplest, catches *every* caller everywhere):** Thread-local/small LRU or `mutable std::optional<uint256>` cache? *(Caution: `CBlockHeader` is mutated in-place during mining/staking `nNonce`/`nTime` loops, so a mutable field inside `CBlockHeader` is error-prone! **Approach 2a-i — explicit `const uint256& hash` parameter — is 100% bug-free and zero-memory-overhead.**)*
+  - Combined with Option 1's single-`REDOWNLOAD` + 2-peer cap, V1 (`0..319,002`) drops from **~14+ minutes** down to **~1–2 minutes**!
+- **2b — Log `PRESYNC → REDOWNLOAD` transition at `LogInfo` (`headerssync.cpp:173`):** Makes it obvious in `debug.log` that pass 1 succeeded and pass 2 started (not a crash/reset).
+- **2c — Tighter Mainnet `m_max_commitments` (`headerssync.cpp:44`):** Use Qtum's 16s-mask formula when `nLastPOWBlock != 0x7fffffff` (keeping `6 blocks/sec` on Testnet/Regtest), cutting worst-case per-peer commitment memory ~100× (~530 KB → ~5.5 KB).
 
 ---
 
-### Option 4 (No Code Change — Operator Workaround Only)
-- Connecting to a trusted node with `-whitelist=noban@<ip>` (or `-whitebind`) already sets `already_validated_work = true` at `net_processing.cpp:3498-3500`, bypassing `HeadersSyncState` completely for that peer (1-pass, 6.14M headers).
-- Useful for personal/infrastructure nodes, but **does not fix fresh IBD for normal public users**.
+### Option 3 (Aggressive Speedup — 1-Pass Sync): Checkpoint-Aware Bypass
+- **3A (`MAX_HEADERS_RESULTS > 2000`):** Not viable (P2P wire-breaking; existing peers ban `nCount > 2000`).
+- **3B (Skip 2-pass `HeadersSyncState` below hardcoded checkpoints):** Cuts 12.3M → 6.14M headers (~2× faster on V2+ headers), **but** reopens a low-work header memory-flood window between hardcoded checkpoints (`~200k–3M` headers) unless paired with `-headerspamfilterduringibd=1` and weakens Testnet PoW protection. Not needed once Option 1 + 2a bring total fresh IBD header sync down to **~12–18 minutes** on a fast peer!
 
 ---
 
-## 5. Recommended Implementation Plan (Option 1 + Option 2b)
-
-### 5.1 Lock-Order Safety Verification (`blackcoin-more-284`)
-Verified across all lock sites in `src/net_processing.cpp`:
-- `m_headers_presync_mutex` is a **pure leaf lock** (no other mutex is ever acquired while holding it).
-- `peer.m_headers_sync_mutex` only ever acquires `m_headers_presync_mutex` inside it — never `cs_main`, `m_peer_mutex`, or `m_connman.GetNodesMutex()`.
-
-Therefore, the lock order:
-`cs_main` → `peer.m_headers_sync_mutex` → `m_headers_presync_mutex`  
-and  
-`cs_main` → `m_connman.GetNodesMutex()` → `m_headers_presync_mutex`  
-is **100% cycle-free** (no lock-order inversion possible).
-
-### 5.2 Exact Changes (`blackcoin-more-284/src/net_processing.cpp`)
-
-1. **Add constant near line 76:**
-   ```cpp
-   /** Maximum number of peers allowed to run INV-triggered low-work header presync concurrently. */
-   static constexpr size_t MAX_CONCURRENT_HEADERS_PRESYNC = 2;
-   ```
-2. **Guard `ConsiderEviction()` (`net_processing.cpp:5833-5885`):**
-   - If `WITH_LOCK(peer.m_headers_sync_mutex, return peer.m_headers_sync != nullptr)`: reset `state.m_chain_sync` timeout (or return early) so `m_headers_sync_timeout` governs active presync/redownload instead of the 20-min `CHAIN_SYNC_TIMEOUT`.
-   - At line 5872, guard `state.m_chain_sync.m_work_header->pprev ? state.m_chain_sync.m_work_header->pprev : state.m_chain_sync.m_work_header` so `GetLocator(nullptr)` can never be sent when `m_work_header` is Genesis.
-3. **Guard `NetMsgType::INV` (`net_processing.cpp:4645-4660`):**
-   - Skip `INV`-triggered `GETHEADERS(m_best_header)` completely if `WITH_LOCK(peer->m_headers_sync_mutex, return peer->m_headers_sync != nullptr)`.
-   - For `!state.fSyncStarted` peers, additionally require `WITH_LOCK(m_headers_presync_mutex, return m_headers_presync_stats.size()) < MAX_CONCURRENT_HEADERS_PRESYNC` so 64s blocks don't launch presync on all 16 peers at once.
-4. **Guard `TipMayBeStale()` & `EvictExtraOutboundPeers()` (`net_processing.cpp:1639-1647`, `5948-5962`):**
-   - In `TipMayBeStale()`: return `false` if `WITH_LOCK(m_headers_presync_mutex, return !m_headers_presync_stats.empty())`.
-   - In `EvictExtraOutboundPeers()`: skip candidate peers present in `m_headers_presync_stats` (same protection as `state->m_chain_sync.m_protect`).
-5. **Optional (`2b`, logging clarity):**
-   - In `src/headerssync.cpp:173`, log a clear info-level line (`LogInfo(...)` instead of `LogPrint(BCLog::NET, ...)`) on the `PRESYNC → REDOWNLOAD` transition so `debug.log` explicitly tells operators why height restarts from 0 for pass 2.
-
-### 5.3 Backport Notes for `blackcoin-more-262`
-`262` has the exact same 3 bugs (`net_processing.cpp:1469`, `4255`, `5423`, `5480`), with one structural difference: `262` does **not** have `m_headers_presync_stats` / `m_headers_presync_mutex` (introduced in Core v27/v28). To backport Option 1 cleanly to `262`:
-- `ConsiderEviction()` and `INV` can check `peer.m_headers_sync_mutex` directly (same as `284`).
-- For the concurrent presync count / `TipMayBeStale()` / `EvictExtraOutboundPeers()`, add a lightweight `std::atomic<size_t> m_headers_sync_peers{0}` (or `std::set<NodeId>` under `cs_main`) updated when `peer.m_headers_sync` is created/reset.
-
-### 5.4 Verification Plan
-1. **Live IBD test (Mainnet & Testnet, fresh datadir, no `-whitelist`):**
-   - Verify at most 2 peers enter `Initial headers sync started` simultaneously (no 16-peer stampede).
-   - Verify zero `Potential stale tip detected` or `disconnecting extra outbound peer` messages during `PRESYNC`.
-   - Verify zero `non-continuous headers` aborts from 64s `INV` messages.
-   - Simulate high-latency / Tor peer (`> 22 min` `PRESYNC`) and verify `ConsiderEviction` does **not** kill the peer before `m_headers_sync_timeout`.
-2. **Existing functional tests (`284`):**
-   - `test/functional/p2p_headers_sync_with_minchainwork.py`
-   - `test/functional/p2p_outbound_eviction.py`
-   - `test/functional/p2p_initial_headers_sync.py`
+### Option 4 (Operator Workaround Only)
+- `-whitelist=noban@<trusted-peer>` bypasses `HeadersSyncState` (`net_processing.cpp:3498`) for personal/LAN nodes, but does not help public users.
 
 ---
 
-## 6. Decisions Needed Before Implementing
+## 7. Implementation Blueprint (Option 1 + Option 2a/2b/2c)
 
-1. **Scope of fix:**
-   - [ ] **Option 1 only** (fix the 3 restart bugs + 2-peer concurrency cap — safest, minimal diff)
-   - [ ] **Option 1 + Option 2a/2b** (also tighten Mainnet `m_max_commitments` and log `PRESYNC → REDOWNLOAD` at `LogInfo`)
-   - [ ] **Explore Option 3B** (single-pass checkpointed sync — faster, higher design complexity)
-2. **Concurrency cap (`MAX_CONCURRENT_HEADERS_PRESYNC`):** `1` (strictest, minimum bandwidth) or `2` (1 primary + 1 backup if primary is slow)?
+### 7.1 Lock-Order Safety (`blackcoin-more-284`)
+Verified across `src/net_processing.cpp`:
+- `m_headers_presync_mutex` is a **pure leaf lock** (never acquires any other mutex).
+- `peer.m_headers_sync_mutex` only ever acquires `m_headers_presync_mutex` — never `cs_main`, `m_peer_mutex`, or `m_connman.GetNodesMutex()`.
+- Therefore `cs_main` → `peer.m_headers_sync_mutex` → `m_headers_presync_mutex` and `cs_main` → `m_connman.GetNodesMutex()` → `m_headers_presync_mutex` are **100% deadlock-free**.
+
+### 7.2 Concrete Edits (`blackcoin-more-284`)
+1. **`src/net_processing.cpp`:**
+   - Add `static constexpr size_t MAX_CONCURRENT_HEADERS_PRESYNC = 2;` (or `3`).
+   - `ConsiderEviction()` (`5833-5885`): reset/skip eviction while `peer.m_headers_sync != nullptr`; guard `m_work_header->pprev` fallback.
+   - `NetMsgType::INV` (`4645-4660`): skip if `peer->m_headers_sync != nullptr`; cap `!state.fSyncStarted` launches by `m_headers_presync_stats.size() < MAX_CONCURRENT_HEADERS_PRESYNC` and no peer currently in `REDOWNLOAD`.
+   - `TipMayBeStale()` (`1639-1647`): return `false` while `!m_headers_presync_stats.empty()`.
+   - `EvictExtraOutboundPeers()` (`5898-5962`): skip peers present in `m_headers_presync_stats` in both the block-relay (`5898-5905`) and full-outbound (`5948-5962`) eviction loops.
+   - Single-`REDOWNLOAD` guard (`IsContinuationOfLowWorkHeadersSync` / `ProcessHeadersMessage`): when a peer is already in `REDOWNLOAD` (`!stats.second.has_value()`), abort duplicate `HeadersSyncState` instances on other peers instead of letting them enter parallel `REDOWNLOAD`s. If the active redownloader disconnects/aborts, `m_best_header` already preserves all accepted headers so the next peer resumes from `m_best_header` (skipping already-accepted V1 blocks).
+   - Stale backup-presync expiry: if an `INV`-triggered presync peer (`!state.fSyncStarted`) fails to respond to `GETHEADERS` for `> HEADERS_RESPONSE_TIME` (`2min`), clear its `m_headers_sync` so a stalled backup peer cannot permanently occupy a `MAX_CONCURRENT_HEADERS_PRESYNC` slot.
+2. **`src/headerssync.cpp` / `src/validation.cpp` / `src/node/blockstorage.cpp` (Option 2a/2b/2c):**
+   - Pass precomputed `const uint256& hash` from `AcceptBlockHeader()` (`validation.cpp:4459`) into `ContextualCheckBlockHeader()` (`validation.cpp:4317`) and `AddToBlockIndex()` (`blockstorage.cpp:223`), immediately eliminating 2 of the 3 Scrypt calls in validation (zero extra memory).
+   - Reuse hashes computed in `CheckHeadersAreContinuous()` (`net_processing.cpp:3079`) inside `HeadersSyncState::ProcessNextHeaders()` (`headerssync.cpp:264, 276`) and optionally pass popped hashes from `PopHeadersReadyForAcceptance()` (`headerssync.cpp:292`) → `ProcessNewBlockHeaders()` → `AcceptBlockHeader()` (keeps `static_assert(sizeof(CompressedHeader) == 52)` untouched while cutting **6× Scrypt → 1× Scrypt** on `0..319,002`).
+   - Upgrade `headerssync.cpp:173` transition log to `LogInfo(...)` (2b) and apply PoS `m_max_commitments` bound on Mainnet (2c).
+
+### 7.3 Backport Notes for `blackcoin-more-262`
+- `ConsiderEviction()`, `INV` self-guard, and `2a` (`GetHash()` deduplication in `validation.cpp` / `blockstorage.cpp` / `headerssync.cpp`) apply identically to `262`.
+- Because `262` lacks `m_headers_presync_stats`, track active presync/redownload peers with a small `std::set<NodeId>` / `std::optional<NodeId>` guarded by a leaf `Mutex m_headers_presync_mutex`.
+
+---
+
+## 8. Decisions Needed Before Implementing
+
+1. **Scope:**
+   - [ ] **Option 1 + Option 2a/2b/2c (Recommended)** — fixes all 5 bugs, caps concurrent presyncs, enforces 1 active `REDOWNLOAD`, and eliminates 6× redundant V1 Scrypt hashing (~5–6× faster on `0..319,002`)
+   - [ ] **Option 1 only** — `net_processing.cpp` lifecycle & coordination fixes only (leaves 6× V1 Scrypt as-is)
+2. **Concurrency cap (`MAX_CONCURRENT_HEADERS_PRESYNC`):** `2` or `3`? *(Live tests proved `>= 2` is critical so a fast peer overtakes a slow initial `peer=0/1`!)*
 3. **Target repos:** `blackcoin-more-284` only, or also backport to `blackcoin-more-262`?
-4. **Live log check first?** Optionally inspect `debug.log` with the Section 3 `grep` to confirm no unexpected `incomplete headers message` or `invalid difficulty transition` aborts are happening alongside Bugs 1–3.
