@@ -2777,11 +2777,15 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<SecondsDouble>(m_chainman.time_verify),
              Ticks<MillisecondsDouble>(m_chainman.time_verify) / m_chainman.num_blocks_total);
 
-    // blackcoin: Set proof-of-stake hash modifier
-    pindex->nStakeModifier = ComputeStakeModifier(pindex->pprev, block.IsProofOfStake() ? block.vtx[1]->vin[0].prevout.hash.ToUint256() : block.GetHash());
-
     if (fJustCheck)
         return true;
+
+    // blackcoin: Set proof-of-stake hash modifier
+    const uint256 new_modifier = ComputeStakeModifier(pindex->pprev, block.IsProofOfStake() ? block.vtx[1]->vin[0].prevout.hash.ToUint256() : block.GetHash());
+    if (pindex->nStakeModifier != new_modifier) {
+        pindex->nStakeModifier = new_modifier;
+        m_blockman.m_dirty_blockindex.insert(pindex);
+    }
 
     if (!m_blockman.WriteUndoDataForBlock(blockundo, state, *pindex)) {
         return false;
