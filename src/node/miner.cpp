@@ -748,7 +748,7 @@ void PoSMiner(CWallet *pwallet)
         });
 
         if (!std::get_if<CNoDestination>(&dest) && !std::holds_alternative<PKHash>(dest)) {
-            pwallet->DelAddressBook(dest, /*force=*/true);
+            pwallet->SetAddressBook(dest, "", wallet::AddressPurpose::RECEIVE);
             dest = CNoDestination();
         }
 
