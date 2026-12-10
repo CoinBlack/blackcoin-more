@@ -583,6 +583,7 @@ bool BlockManager::FlushUndoFile(int block_file, bool finalize)
 
 bool BlockManager::FlushBlockFile(int blockfile_num, bool fFinalize, bool finalize_undo)
 {
+    LOCK(cs_LastBlockFile);
     bool success = true;
 
     if (m_blockfile_info.size() < 1) {
