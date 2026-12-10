@@ -454,6 +454,7 @@ bool BlockManager::CheckHardened(int nHeight, const uint256& hash, const CCheckp
 // Automatically select a suitable sync-checkpoint 
 const CBlockIndex* BlockManager::AutoSelectSyncCheckpoint(const CBlockIndex *pindexBest)
 {
+    if (!pindexBest) return nullptr;
     const CBlockIndex *pindex = pindexBest;
     // Search backward for a block within max span and maturity window
     int checkpointSpan = Params().GetConsensus().nCoinbaseMaturity;
@@ -465,11 +466,12 @@ const CBlockIndex* BlockManager::AutoSelectSyncCheckpoint(const CBlockIndex *pin
 // Check against synchronized checkpoint
 bool BlockManager::CheckSyncCheckpoint(int nHeight, const CBlockIndex *pindexBest)
 {
+    if (!pindexBest) return true;
     const CBlockIndex* pindexSync = nullptr;
     if(nHeight)
         pindexSync = AutoSelectSyncCheckpoint(pindexBest);
 
-    if(nHeight && nHeight <= pindexSync->nHeight)
+    if(nHeight && pindexSync && nHeight <= pindexSync->nHeight)
         return false;
     return true;
 }
