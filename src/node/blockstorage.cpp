@@ -456,8 +456,8 @@ const CBlockIndex* BlockManager::AutoSelectSyncCheckpoint(const CBlockIndex *pin
 {
     if (!pindexBest) return nullptr;
     const CBlockIndex *pindex = pindexBest;
-    // Search backward for a block within max span and maturity window
-    int checkpointSpan = Params().GetConsensus().nCoinbaseMaturity;
+    // Search backward for a block within max reorganization depth
+    int checkpointSpan = Params().GetConsensus().nMaxReorganizationDepth;
     while (pindex->pprev && pindex->nHeight + checkpointSpan > pindexBest->nHeight)
         pindex = pindex->pprev;
     return pindex;
