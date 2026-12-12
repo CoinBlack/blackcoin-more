@@ -22,17 +22,17 @@
 - Header spam protection: Enhanced qtum header spam filter
 - Rolling checkpoints: Enhanced qtum rolling checkpoint validation
 - V2 transaction support: Proper handling of tx.version v2 
-- Time serialization: Uses GetAdjustedTimeSeconds() for v2 txs
+- Time handling: Migrated from `GetAdjustedTime()` to `GetAdjustedTimeSeconds()`
 - COutPoint modernization: COutPoint::hash now typed as Txid
 - Script validation: Enhanced P2SH and witness script handling
 - Bury SegWit Deployment: start BIP-9 for Taproot deployment, July 12th
-- SignKey carrier: OP_RETURN output with pubkey and timestamp for kernel identification
+- SignKey carrier: `OP_RETURN` output with block-signing pubkey and masked timestamp (for block signing and v2 coinstake txid uniqueness)
 - Input combining: Fixed COutPoint comparison (was comparing only tx hash, now full `COutPoint`)
 - P2PK legacy support: Automatic upgrade of P2PK kernels to P2PKH rewards. Support SegWit v0/v1 staking.
 - Staking thresholds: Reduced `GetStakeCombineThreshold` from 500 to 250 BLK
 - Cache management: Automatic stake cache clearing when size grows too large
 - Burn RPC modernization: Migrated to native `SendMoney` (Bitcoin Core 28.x style)
-- Fee handling: Enhanced fee estimation and relay fee logic
+- Fee handling: Updated minimum and relay fee logic for Bitcoin Core 28.4
 - OptimizeUTXO: Fixed weight checking to prevent oversized transactions
 - SendMoneyToScript: Replaced with modern Bitcoin Core transaction building
 - and many many more changes, and bugfixes

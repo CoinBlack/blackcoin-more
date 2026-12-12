@@ -820,7 +820,7 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
     bool fHashSingle = ((nHashType & ~SIGHASH_ANYONECANPAY) == SIGHASH_SINGLE);
 	
 	// we don't need nTime anymore
-    if (mtx.version >= 2)
+    if (static_cast<int32_t>(mtx.version) >= 2)
         mtx.nTime = 0;
 
     // Use CTransaction for the constant parts of the

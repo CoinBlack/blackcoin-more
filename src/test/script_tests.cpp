@@ -1277,7 +1277,7 @@ BOOST_AUTO_TEST_CASE(sign_invalid_miniscript)
     BOOST_CHECK(!SignSignature(keystore, CTransaction(prev), curr, 0, SIGHASH_ALL, sig_data));
 }
 
-/* P2A input should be considered signed. */
+/* Pay-to-Anchor (OP_1 <0x4e73>) is disabled in Blackcoin and must not be considered signed. */
 BOOST_AUTO_TEST_CASE(sign_paytoanchor)
 {
     FillableSigningProvider keystore;
@@ -1287,7 +1287,7 @@ BOOST_AUTO_TEST_CASE(sign_paytoanchor)
 
     curr.vin.emplace_back(COutPoint{prev.GetHash(), 0});
 
-    BOOST_CHECK(SignSignature(keystore, CTransaction(prev), curr, 0, SIGHASH_ALL, sig_data));
+    BOOST_CHECK(!SignSignature(keystore, CTransaction(prev), curr, 0, SIGHASH_ALL, sig_data));
 }
 
 BOOST_AUTO_TEST_CASE(script_standard_push)

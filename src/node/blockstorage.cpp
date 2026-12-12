@@ -454,9 +454,10 @@ bool BlockManager::CheckHardened(int nHeight, const uint256& hash, const CCheckp
 // Automatically select a suitable sync-checkpoint 
 const CBlockIndex* BlockManager::AutoSelectSyncCheckpoint(const CBlockIndex *pindexBest)
 {
+    if (!pindexBest) return nullptr;
     const CBlockIndex *pindex = pindexBest;
-    // Search backward for a block within max span and maturity window
-    int checkpointSpan = Params().GetConsensus().nCoinbaseMaturity;
+    // Search backward for a block within max reorganization depth
+    int checkpointSpan = Params().GetConsensus().nMaxReorganizationDepth;
     while (pindex->pprev && pindex->nHeight + checkpointSpan > pindexBest->nHeight)
         pindex = pindex->pprev;
     return pindex;
@@ -465,11 +466,12 @@ const CBlockIndex* BlockManager::AutoSelectSyncCheckpoint(const CBlockIndex *pin
 // Check against synchronized checkpoint
 bool BlockManager::CheckSyncCheckpoint(int nHeight, const CBlockIndex *pindexBest)
 {
+    if (!pindexBest) return true;
     const CBlockIndex* pindexSync = nullptr;
     if(nHeight)
         pindexSync = AutoSelectSyncCheckpoint(pindexBest);
 
-    if(nHeight && nHeight <= pindexSync->nHeight)
+    if(nHeight && pindexSync && nHeight <= pindexSync->nHeight)
         return false;
     return true;
 }
@@ -581,6 +583,7 @@ bool BlockManager::FlushUndoFile(int block_file, bool finalize)
 
 bool BlockManager::FlushBlockFile(int blockfile_num, bool fFinalize, bool finalize_undo)
 {
+    LOCK(cs_LastBlockFile);
     bool success = true;
 
     if (m_blockfile_info.size() < 1) {

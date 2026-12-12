@@ -748,7 +748,7 @@ void PoSMiner(CWallet *pwallet)
         });
 
         if (!std::get_if<CNoDestination>(&dest) && !std::holds_alternative<PKHash>(dest)) {
-            pwallet->DelAddressBook(dest, /*force=*/true);
+            pwallet->SetAddressBook(dest, "", wallet::AddressPurpose::RECEIVE);
             dest = CNoDestination();
         }
 
@@ -828,6 +828,7 @@ void PoSMiner(CWallet *pwallet)
 
                 try {
                     BlockAssembler::Options options;
+                    ApplyArgsManOptions(gArgs, options);
                     pblocktemplate = BlockAssembler{pwallet->chain().chainman().ActiveChainstate(), &pwallet->chain().mempool(), options}.CreateNewBlock(GetScriptForDestination(dest), pwallet, &fPoSCancel, &pFees, dest);
                 }
                 catch (const std::runtime_error &e)
@@ -872,7 +873,8 @@ void PoSMiner(CWallet *pwallet)
                 pwallet->WalletLogPrintf("PoSMiner: proof-of-stake block found %s\n", pblock->GetHash().ToString());
                 ProcessBlockFound(pblock, pwallet->chain().chainman());
                 // Rest after successful block
-                uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), pwallet->chain().getTip()->GetMedianTimePast());
+                const int64_t tipMtp = WITH_LOCK(cs_main, const CBlockIndex* tip = pwallet->chain().getTip(); return tip ? tip->GetMedianTimePast() : pblock->GetBlockTime());
+                uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), tipMtp);
                 if (!SleepStaker(pwallet, stakerRestTime))
                     return;
                 continue;

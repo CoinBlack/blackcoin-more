@@ -1594,24 +1594,25 @@ void BitcoinGUI::updateStakingIcon()
         uint64_t nNetworkWeight = 1.1429 * walletModel->node().getPoSKernelPS();
         const Consensus::Params& consensusParams = Params().GetConsensus();
         int64_t nTargetSpacing = consensusParams.nTargetSpacing;
-        unsigned nEstimateTime = 1.0455 * nTargetSpacing * nNetworkWeight / nWeight;
+        uint64_t nEstimateTime = 1.0455 * nTargetSpacing * nNetworkWeight / nWeight;
 
         QString text;
         if (nEstimateTime < 60)
         {
-            text = tr("%n second(s)", "", nEstimateTime);
+            text = tr("%n second(s)", "", static_cast<int>(nEstimateTime));
         }
         else if (nEstimateTime < 60*60)
         {
-            text = tr("%n minute(s)", "", nEstimateTime/60);
+            text = tr("%n minute(s)", "", static_cast<int>(nEstimateTime/60));
         }
         else if (nEstimateTime < 24*60*60)
         {
-            text = tr("%n hour(s)", "", nEstimateTime/(60*60));
+            text = tr("%n hour(s)", "", static_cast<int>(nEstimateTime/(60*60)));
         }
         else
         {
-            text = tr("%n day(s)", "", nEstimateTime/(60*60*24));
+            uint64_t nDays = nEstimateTime / (60*60*24);
+            text = tr("%n day(s)", "", static_cast<int>(std::min<uint64_t>(nDays, std::numeric_limits<int>::max())));
         }
 
         nWeight /= COIN;

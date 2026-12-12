@@ -1,7 +1,7 @@
 # Blackcoin More v28.4.x Pre-Launch Security Audit
 
 **Date:** 2026-11-30 (re-verified 2026-12-05)  
-**Target Repository:** `blackcoin-more-bdev` (`v28.x-dev` @ `cd19685662`, v28.4.1)  
+**Target Repository:** `blackcoin-more-284` (`v28.x-dev` @ `cd19685662`, v28.4.1)  
 **Last Verified Against:** `v28.x-dev` @ `65e483c0fd` and `26.x` @ `88ca2d4f9f`  
 **Reference Baselines:**
 - `blackcoin-more` (`master` @ `v26.2.1-11-g9d3d65770f`, v26.2.1)
@@ -241,7 +241,7 @@ Craft a raw transaction `tx` spending a brand-new v2 coinbase or v2 coinstake wi
 
 **Locations:**
 - `bitcoin/src/script/interpreter.cpp:1946-1954`, `bitcoin/src/script/script.cpp:207-221` (Bitcoin Core 28.4.0)
-- `blackcoin-more-bdev/src/script/script.cpp:207-222`, `src/script/solver.cpp:169-171`, `src/policy/policy.cpp:55-96, 192-199, 225`, `src/script/interpreter.cpp:1963-1971`, `src/validation.cpp:2456-2458, 4390-4401` (28.4.1)
+- `blackcoin-more-284/src/script/script.cpp:207-222`, `src/script/solver.cpp:169-171`, `src/policy/policy.cpp:55-96, 192-199, 225`, `src/script/interpreter.cpp:1963-1971`, `src/validation.cpp:2456-2458, 4390-4401` (28.4.1)
 - `blackcoin-more/src/script/solver.cpp:155-174`, `src/policy/policy.cpp:71-97`, `src/script/interpreter.cpp:1961-2018`, `src/validation.cpp:2158-2160, 4051-4062` (26.2.1)
 
 **What Pay-to-Anchor (P2A) Is & Why Bitcoin Core 28.4.0 Has It:**
@@ -282,7 +282,7 @@ Blackcoin More **Protocol V3.2** promoted `SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_W
 | **Blackcoin More 28.4.1** | **Yes** (inherited from 28.4) | **Yes** (Protocol V3.2+) | Valid (**standard**) | **ACCEPTED** (**SPLITS FROM 26.2.1!**) |
 
 **Recommended Fix:**
-1. Remove the `else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) { return true; }` branch from `blackcoin-more-bdev/src/script/interpreter.cpp:1963-1964` so 28.4.1's `VerifyWitnessProgram()` matches 26.2.1 identically.
+1. Remove the `else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) { return true; }` branch from `blackcoin-more-284/src/script/interpreter.cpp:1963-1964` so 28.4.1's `VerifyWitnessProgram()` matches 26.2.1 identically.
 2. Also reject `TxoutType::ANCHOR` in `IsStandard()` and `AreInputsStandard()` (`src/policy/policy.cpp:92, 193`) — or remove the `IsPayToAnchor()` branch in `Solver()` (`src/script/solver.cpp:169-171`) so `51024e73` classifies as `TxoutType::WITNESS_UNKNOWN` matching `26.2.1` — so `28.4.1` does not relay P2A outputs or spends that are consensus-unspendable under V3.2. *(Note: because Blackcoin disables RBF — `m_allow_replacement = false` at `validation.cpp:507`, `txn-mempool-conflict` at `validation.cpp:860` — and caps `TX_MAX_STANDARD_VERSION = 2` at `policy.h:137` so TRUC `v3` is already non-standard, P2A has no use case in Blackcoin and removing it has zero downside.)*
 
 ---
@@ -424,7 +424,7 @@ Once Protocol V3.2 activates, an attacker broadcasting a single cheap v1 transac
 **Status:** Completed — merged in `v28.x-dev` (`ab207d3b8c`) and `26.x` (`1945b5557a`).
 
 **Locations:**
-- `blackcoin-more-bdev/src/wallet/spend.cpp:1235-1243` (28.4.1)
+- `blackcoin-more-284/src/wallet/spend.cpp:1235-1243` (28.4.1)
 - `blackcoin-more/src/wallet/spend.cpp:1146-1154` (26.2.1 — also missing `!coin_selection_params.m_subtract_fee_outputs`)
 
 **Details:**
@@ -463,7 +463,7 @@ Add negative, zero, and dust change guards in `28.4.1` (using `change_pos` / `st
 **Status:** Completed — merged in `v28.x-dev` (`8efa77a43d`, `65e483c0fd`) and `26.x` (`b04868c4a9`, `88ca2d4f9f`): sets `options.test_block_validity = false` and passes `options.pos_block_time = nTime` into `CreateNewBlock()`.
 
 **Locations:**
-- `blackcoin-more-bdev/src/wallet/rpc/staking.cpp:344-353`, `src/node/miner.cpp:208-212, 301-304` (28.4.1)
+- `blackcoin-more-284/src/wallet/rpc/staking.cpp:344-353`, `src/node/miner.cpp:208-212, 301-304` (28.4.1)
 - `blackcoin-more/src/wallet/rpc/staking.cpp:319`, `src/node/miner.cpp:263-266` (26.2.1 — same bug)
 
 **Details:**
@@ -490,7 +490,7 @@ Add negative, zero, and dust change guards in `28.4.1` (using `change_pos` / `st
 **Status:** Completed — merged in `v28.x-dev` (`ab207d3b8c`) and `26.x` (`1945b5557a`).
 
 **Locations:**
-- `blackcoin-more-bdev/src/wallet/spend.cpp:337-340`, `src/wallet/rpc/coins.cpp:570-573, 642-646` (28.4.1)
+- `blackcoin-more-284/src/wallet/spend.cpp:337-340`, `src/wallet/rpc/coins.cpp:570-573, 642-646` (28.4.1)
 - `blackcoin-more/src/wallet/spend.cpp:331-334` (26.2.1)
 - `bitcoin/src/wallet/spend.cpp:335-337` (Bitcoin Core 28.4.0 reference)
 
@@ -515,9 +515,9 @@ Restore `if (nDepth < 0) continue;` immediately after `int nDepth = wallet.GetTx
 
 ## Residual Follow-Ups Caught in Re-Verification (2026-12-05)
 
-### R-01 [Low — Test Suite]: Stale P2A Assertions After F-03 (`28.4` only)
-- **Locations:** `src/test/script_standard_tests.cpp:131-136`, `src/test/transaction_tests.cpp:1030-1036`, `test/functional/mempool_accept.py:403`, `test/functional/feature_anchors.py`
-- **Detail:** Commit `645cce07db` cleanly removed `IsPayToAnchor` from `interpreter.cpp` and `solver.cpp`, so consensus and policy match `26.x`, but upstream Core 28.4 unit/functional tests still assert `Solver(OP_1 <0x4e73>) == TxoutType::ANCHOR` and P2A standardness. Update or disable those P2A test cases in `28.4`.
+### R-01 [COMPLETED — Test Suite]: Stale P2A Assertions After F-03 (`28.4` only)
+- **Locations:** `src/test/script_standard_tests.cpp:131-138`, `src/test/transaction_tests.cpp:1030-1034`, `src/test/script_tests.cpp:1280-1291`, `test/functional/mempool_accept.py:403-410`, `test/functional/rpc_decodescript.py:190-194`, `test/functional/rpc_signrawtransactionwithkey.py`
+- **Resolution:** Updated unit tests to assert `Solver(OP_1 <0x4e73>) == TxoutType::WITNESS_UNKNOWN`, `CheckIsNotStandard(..., "scriptpubkey")`, and `!SignSignature(...)` for P2A; updated functional tests (`mempool_accept.py`, `rpc_decodescript.py`, `rpc_signrawtransactionwithkey.py`) accordingly. Note: `test/functional/feature_anchors.py` tests P2P `anchors.dat` (not P2A) and was left untouched.
 
 ### R-02 [COMPLETED — RPC]: `checkkernel` Template Misses F-06 Masked-Time & Weight Guard (`28.4` & `26.x`)
 - **Status:** Completed — merged in `v28.x-dev` (`65e483c0fd`) and `26.x` (`88ca2d4f9f`).
@@ -568,7 +568,7 @@ The following attack vectors were specifically audited and confirmed properly mi
    - [x] **F-08 & R-02** (`checkkernel` `options.test_block_validity = false` + `options.pos_block_time = nTime`) — `v28.x-dev` (`8efa77a43d`, `65e483c0fd`), `26.x` (`b04868c4a9`, `88ca2d4f9f`).
    - [x] Post-V3.2 checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData` updated — `v28.x-dev` (`ba5eab933e`), `26.x` (`7099db129f`).
 2. **Remaining Pre-Release & Post-Activation Follow-Ups:**
-   - [ ] **R-01 (`28.4` only):** update or disable stale P2A assertions in `src/test/script_standard_tests.cpp:131-136`, `src/test/transaction_tests.cpp:1030-1036`, `test/functional/mempool_accept.py:403`, and `test/functional/feature_anchors.py`.
+   - [x] **R-01 (`28.4` only):** updated stale P2A assertions in `src/test/script_standard_tests.cpp`, `src/test/transaction_tests.cpp`, `src/test/script_tests.cpp`, `test/functional/mempool_accept.py`, `test/functional/rpc_decodescript.py`, and `test/functional/rpc_signrawtransactionwithkey.py` (`feature_anchors.py` is P2P `anchors.dat`, untouched).
    - [ ] **Branch sync before release:** cherry-pick/merge `F-04`, `F-06`, `F-07`, `F-08`, `F-09`, and `R-02` into release branch `28.x` (keeping `g_relax_network_mask = false`) and merge `26.x` into `master`.
    - [ ] **Post-Taproot cleanup (`26.x`, after height `6,165,000`):** remove the hardcoded `bech32m` rejection at `src/wallet/rpc/addresses.cpp:60-61` once Taproot is active on mainnet.
 3. **Follow-Up Regression Tests:**

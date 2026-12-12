@@ -128,12 +128,14 @@ BOOST_AUTO_TEST_CASE(script_standard_Solver_success)
     BOOST_CHECK(solutions[0] == std::vector<unsigned char>{16});
     BOOST_CHECK(solutions[1] == ToByteVector(uint256::ONE));
 
-    // TxoutType::ANCHOR
+    // Pay-to-Anchor (OP_1 <0x4e73>) is disabled in Blackcoin and must solve as TxoutType::WITNESS_UNKNOWN
     std::vector<unsigned char> anchor_bytes{0x4e, 0x73};
     s.clear();
     s << OP_1 << anchor_bytes;
-    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::ANCHOR);
-    BOOST_CHECK(solutions.empty());
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_UNKNOWN);
+    BOOST_CHECK_EQUAL(solutions.size(), 2U);
+    BOOST_CHECK(solutions[0] == std::vector<unsigned char>{1});
+    BOOST_CHECK(solutions[1] == anchor_bytes);
 
     // Sanity-check IsPayToAnchor
     int version{-1};

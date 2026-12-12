@@ -10,7 +10,7 @@
 | `src/netgroup.cpp` | 40 | `g_relax_network_mask` dev toggle |
 | `src/blockencodings.cpp` / `.h` | 40 | PoS compact blocks (`vchBlockSig`, coinstake prefill) |
 | `src/net_processing.h` | 20 | Header spam filter defaults, `block_unknown_services` |
-| `src/net.cpp` / `.h` | 21 | `MAX_OUTBOUND = 16`, `-staking` guard on block-relay/anchors, `CDataStream` |
+| `src/net.cpp` / `.h` | 15 | `MAX_OUTBOUND = 16`, `CDataStream` (`-staking` block-relay/anchor skip reverted in `c6b741caa4`) |
 | `src/headerssync.cpp` / `.h` | 7 | `nFlags` in `CompressedHeader` (`52` bytes) |
 | `src/protocol.h` | 4 | Comments (`NODE_NETWORK_LIMITED = 2700` blocks) |
 | `src/protocol.cpp`, `addrman.*`, `txrequest.cpp`, `txorphanage.cpp`, `bip324.cpp` | **0** | Unmodified from Bitcoin Core 28.4.0 |
@@ -30,7 +30,7 @@
 | **POS-2** | **MEDIUM** | **Fixed (`5f1b33d6cf` / `bcdaaadc80`)** | [`src/validation.cpp#L4205-L4222`](../src/validation.cpp#L4205-L4222), [`src/pow.cpp#L101-L132`](../src/pow.cpp#L101-L132) | `HasValidProofOfWork()` checks PoW (`GetPoWHash()`), PoS `nBits`, and post-V2 PoS timestamp mask; `PermittedDifficultyTransition()` bounds single-block PoS difficulty jumps with compact-rounded `posLimitV2` — verified end-to-end on full fresh mainnet IBD |
 | **NET-7** | **MEDIUM** | **Fixed (`1455d9575a` / `d08fee64d8`)** | [`src/validation.cpp#L4456-L4482`](../src/validation.cpp#L4456-L4482) | `AcceptBlockHeader` enforces `GetLastCheckpoint()` (`<=`) both inside `BLOCK_FAILED_MASK` and for new headers — verified live rejecting pre-V3.2 fork peers on contact at height `6,131,636` |
 | **NET-2** | **INFO** | **Dev-branch only** | [`src/netgroup.cpp#L15`](../src/netgroup.cpp#L15) | `g_relax_network_mask = true` on `v28.x-dev` only (release `28.x` branch already has `false`; keep as merge checklist item) |
-| **NET-3** | **INFO** | **Intentional** | [`src/net.cpp#L2618-L2629`](../src/net.cpp#L2618-L2629) | Default `-staking=true` skips `anchor`/`BLOCK_RELAY` slots — intentional for Blackcoin's small (~12 listening nodes) network |
+| **NET-3** | **INFO** | **Reverted (`c6b741caa4` / `H2`)** | [`src/net.cpp#L2618-L2627`](../src/net.cpp#L2618-L2627) | `-staking=true` previously skipped `anchor`/`BLOCK_RELAY` slots; reverted in `H2` (`c6b741caa4`) to restore eclipse-attack protection for staking nodes |
 
 > [!NOTE]
 > **Other completed fixes in this cycle:**
@@ -106,13 +106,13 @@
 
 ---
 
-### NET-3 [INFO — Intentional small-network design]: `-staking=true` skips `BLOCK_RELAY` / anchor slots
+### NET-3 [INFO — Reverted in `c6b741caa4` (`H2`)]: `-staking=true` previously skipped `BLOCK_RELAY` / anchor slots
 
 > [!NOTE]
-> Intentional for Blackcoin's small mainnet topology (~12 public listening nodes). With only ~12 reachable peers, reserving 2 of them as `BLOCK_RELAY`-only (especially via `m_anchors` before `OUTBOUND_FULL_RELAY`) would take ~17% of the listening network off tx/addr relay for staking nodes.
+> Initially kept for Blackcoin's small mainnet topology, then **reverted in rebase-audit commit `c6b741caa4` (`H2`)** so staking nodes once again maintain the 2 `BLOCK_RELAY` / `anchors.dat` outbound connections for eclipse-attack resistance (matching Bitcoin Core and `v26.2`).
 
-* **Location:** [`src/net.cpp#L2618-L2629`](../src/net.cpp#L2618-L2629)
-* **Action:** Keep as-is.
+* **Location:** [`src/net.cpp#L2618-L2627`](../src/net.cpp#L2618-L2627)
+* **Action:** Resolved (`c6b741caa4`).
 
 ---
 
@@ -201,7 +201,7 @@
 | **Initial Headers Sync (`INV` fallback + Scrypt `REDOWNLOAD`)** | 600s blocks, ~870k SHA256d headers (0–1 extra peers) | 64s blocks, 6.136M headers, 319k Scrypt headers | **Fixed (`NET-9`: `559b6217e5` / `63cbc72762`)**: outbound-preferred `INV` fallback + stale `HeadersSyncState` fast-forward from `m_best_header->pprev` |
 | **Compact Block Prefill** | CoinBase (`vtx[0]`) only | Marker (`vtx[0]`) + Coinstake (`vtx[1]`) + `vchBlockSig` | **Good design** (verified `ReadBlockFromDisk` sets `nFlags` at line 883) |
 | **Fast-Relay (`NewPoWValidBlock`)** | Relays before `ConnectBlock` | Gated to PoW only (PoS waits for `CheckProofOfStake` in `ConnectBlock`) | **Correct for PoS** — prevents relaying invalid-kernel PoS blocks |
-| **Outbound Slots** | `8` full-relay + `2` block-relay/anchors | `16` full-relay (`0` block-relay when `-staking=true`) | **Intentional** for ~12-node listening network so all reachable peers relay txs (**NET-3**) |
+| **Outbound Slots** | `8` full-relay + `2` block-relay/anchors | `16` full-relay + `2` block-relay/anchors | **Restored (`H2`, `c6b741caa4`)** — staking nodes keep `BLOCK_RELAY`/anchor eclipse protection (**NET-3**) |
 | **`STALE_RELAY_AGE_LIMIT`** | `30 days` | `10 hours` (~562 blocks ≈ `nCoinbaseMaturity = 500`) | **Well-tuned** for PoS |
 | **`NODE_NETWORK_LIMITED_MIN_BLOCKS`** | `288` (~2 days) | `2700` (~2 days) / allow conn `1350` (~1 day) | **Well-tuned** for 64s blocks |
 | **`CHAIN_SYNC_TIMEOUT` / `STALE_CHECK_INTERVAL`** | `20 min` / `10 min` | `20 min` (`559b6217e5`) / `256s` (4 blocks) | **Aligned (`20 min`)** with `26.2`, Core, and `p2p_outbound_eviction.py`; still watch slow `PRESYNC` peers `> 22 min` |
@@ -215,7 +215,7 @@
 ## Verified Clean Areas
 
 * **BIP324 v2 P2P transport, AddrMan, TxRequest, Orphanage (`bip324.cpp`, `addrman.*`, `txrequest.cpp`, `txorphanage.cpp`, `protocol.cpp`):** 0 lines modified from Bitcoin Core 28.4.0.
-* **Compact blocks (`blockencodings.cpp` / `.h`):** Clean PoS support — prefills both marker `vtx[0]` and coinstake `vtx[1]` (avoiding a guaranteed `getblocktxn` round-trip), serializes `vchBlockSig`, and computes `FillShortTxIDSelector()` with `SER_NETWORK` (no `SER_POSMARKER`). Non-consensus follow-up items tracked in [`CompactBlockFix.md`](CompactBlockFix.md): (1) ~~fuzz harness `available.insert(1)` for PoS in `src/test/fuzz/partially_downloaded_block.cpp`~~ *(fixed)*, (2) ~~`bad-blk-signature` → `READ_STATUS_FAILED` fallback in `FillBlock()` (+ `vchBlockSig` 73-byte size cap in `InitData()`)~~ *(fixed)*, (3) ~~populate `m_most_recent_*` caches for PoS blocks in `BlockConnected()` (keeping `769e46230d` intact)~~ *(fixed)*, (4) `if (!shorttxids.empty())` guard in `InitData()`, and (5) PoS unit tests in `blockencodings_tests.cpp`.
+* **Compact blocks (`blockencodings.cpp` / `.h`):** Clean PoS support — prefills both marker `vtx[0]` and coinstake `vtx[1]` (avoiding a guaranteed `getblocktxn` round-trip), serializes `vchBlockSig`, and computes `FillShortTxIDSelector()` with `SER_NETWORK` (no `SER_POSMARKER`). Follow-up items tracked in [`CompactBlockFix.md`](CompactBlockFix.md): (1) ~~fuzz harness `available.insert(1)` for PoS in `src/test/fuzz/partially_downloaded_block.cpp`~~ *(fixed)*, (2) ~~`bad-blk-signature` → `READ_STATUS_FAILED` fallback in `FillBlock()` (+ `vchBlockSig` 73-byte size cap in `InitData()`)~~ *(fixed)*, (3) ~~populate `m_most_recent_*` caches for PoS blocks in `BlockConnected()` (keeping `769e46230d` intact)~~ *(fixed)*, (4) ~~`if (!shorttxids.empty())` guard in `InitData()`~~ *(fixed)*, and (5) PoS unit tests in `blockencodings_tests.cpp`.
 * **Headers presync (`headerssync.cpp` / `.h`):** Clean 4-byte `nFlags` addition with updated `static_assert(sizeof(CompressedHeader) == 52)`.
 * **`-blockunknownservices`:** Opt-in (`false` by default), checked before `SetServices()` and `addrman` insertion.
 * **UTXO cache flushing (`txdb.cpp`):** Confirmed live during IBD and shutdown — already chunks at `16.00 MiB` (`543–703 MiB` flushed in `3.9–4.9s`) with zero continuous memory leak.

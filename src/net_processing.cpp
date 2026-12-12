@@ -1899,26 +1899,36 @@ bool PeerManagerImpl::ProcessNetBlockHeaders(CNode& pfrom, const std::vector<CBl
 bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock, bool force_processing, bool min_pow_checked, bool* new_block, CNode& pfrom)
 {
     PeerRef peer = GetPeerRef(pfrom.GetId());
+    bool header_known{false};
+    bool via_compact_block{false};
     {
         LOCK(cs_main);
+
+        const uint256 hash = pblock->GetHash();
+        header_known = (m_chainman.m_blockman.LookupBlockIndex(hash) != nullptr);
+        if (auto it = mapBlockSource.find(hash); it != mapBlockSource.end()) {
+            via_compact_block = !it->second.second;
+        }
 
         // Check that header nFlags matches the block's PoS/PoW transaction structure
         const bool header_claims_pos = (pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) != 0;
         if (header_claims_pos != pblock->IsProofOfStake()) {
-            if (peer) Misbehaving(*peer, "Block nFlags mismatch with PoS/PoW transaction structure");
+            if (peer && !via_compact_block) Misbehaving(*peer, "Block nFlags mismatch with PoS/PoW transaction structure");
             LogError("%s: block nFlags PoS marker mismatch\n", __func__);
             return false;
         }
     }
 
-    // Process the header before processing the block
-    const CBlockIndex *pindex = nullptr;
-    BlockValidationState state;
-    if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
-        if (state.IsInvalid()) {
-            MaybePunishNodeForBlock(pfrom.GetId(), state, false, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
-            LogError("%s: invalid header received, hash=%s, state=%s\n", __func__, pblock->GetHash().ToString(), state.ToString());
-            return false;
+    // Process the header before processing the block (only if not already indexed via HEADERS/CMPCTBLOCK)
+    if (!header_known) {
+        const CBlockIndex *pindex = nullptr;
+        BlockValidationState state;
+        if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
+            if (state.IsInvalid()) {
+                MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
+                LogError("%s: invalid header received, hash=%s, state=%s\n", __func__, pblock->GetHash().ToString(), state.ToString());
+                return false;
+            }
         }
     }
 
@@ -1927,7 +1937,7 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
 
         // Check if block signature is canonical
         if (!CheckCanonicalBlockSignature(pblock)) {
-            if (peer) Misbehaving(*peer, "Bad block signature encoding");
+            if (peer && !via_compact_block) Misbehaving(*peer, "Bad block signature encoding");
             LogError("%s: bad block signature encoding\n", __func__);
             return false;
         }
@@ -6146,8 +6156,8 @@ void PeerManagerImpl::MaybeSendFeefilter(CNode& pto, Peer& peer, std::chrono::mi
     // transactions to us, regardless of feefilter state.
     if (pto.IsBlockOnlyConn()) return;
 
-    // Blackcoin: fixed fee = min relay fee, no dynamic estimation needed
-    CAmount currentFilter = m_mempool.m_opts.min_relay_feerate.GetFeePerK();
+    // Blackcoin: feefilter can never be lower than TX_FEE_PER_KB
+    CAmount currentFilter = std::max<CAmount>(m_mempool.m_opts.min_relay_feerate.GetFeePerK(), TX_FEE_PER_KB);
 
     if (m_chainman.IsInitialBlockDownload()) {
         // Received tx-inv messages are discarded when the active
