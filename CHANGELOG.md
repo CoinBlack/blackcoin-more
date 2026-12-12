@@ -1,5 +1,22 @@
 # Changelog
 
+## v28.4.2-pre_20261212 (2026-12-12)
+- **Validation & mempool:**
+  - Guarded `nStakeModifier` updates in `ConnectBlock()` on `!fJustCheck` and marked updated block-index entries dirty so they flush cleanly to disk
+  - Guarded `AutoSelectSyncCheckpoint()` / `CheckSyncCheckpoint()` against null tips (fixing a `-loadblock=` crash on fresh datadirs) and aligned `AutoSelectSyncCheckpoint()` with `nMaxReorganizationDepth` on testnet/regtest
+  - Disabled leftover RBF/TRUC checks (`m_allow_sibling_eviction`, `PackageTRUCChecks`, `TRUC_VERSION`) and clamped `MaybeSendFeefilter()` / `-minrelaytxfee` to at least `TX_FEE_PER_KB` (`0.001 BLK/kB`)
+- **P2P & networking:**
+  - Re-enabled 2 block-relay-only outbound peers while staking (additive to the 16 full-relay slots), restoring anchor reconnection and anti-eclipse protection
+  - Prevented header-spam double-counting in `ProcessNetBlock()` for already-indexed headers and respected BIP 152 compact-block punishment rules
+- **Staking & miner:**
+  - Applied CLI `BlockAssembler` options (`-blockmaxweight`, `-blockmintxfee`, `-printpriority`) in `PoSMiner()`, guarded `MsUntilNextWindow()` tip lookup under `cs_main`, and untagged stale non-PKHash `SignKey` entries without leaking keys on restart
+- **RPC:**
+  - Fixed `send` / `sendall` ignoring the `options` parameter (`params[1]` vs `params[4]`), fixed `sendmany` / `sendtoaddress` `verbose` and CLI parameter indices (removing dead `fee_rate` and PoS-incompatible `avoid_reuse`), and restored `minconf`/`maxconf` checks in `FundTransaction()`
+  - Fixed `getblockstats` UTXO deltas, input count, and averages for PoS blocks
+  - Fixed `getblocktemplate` SegWit initialization crash, `wtxid` `"hash"` field, and `nLastPOWBlock` boundary check (testnet/regtest PoW)
+- **Qt:**
+  - Fixed 32-bit unsigned overflow in `BitcoinGUI::updateStakingIcon()` estimated stake time, included `watch_only_stake` in `OverviewPage` watch-only totals, and restored watch-only / external-signer send buttons in `SendCoinsDialog`
+
 ## v28.4.2-pre_20261209 (2026-12-09)
 - **Validation:**
   - Moved the wall-clock `FutureDrift` (`+15s` under Protocol V2+, `+10m` pre-V2, `+24h` on regtest) header check out of `CheckBlockHeader()` into `ContextualCheckBlockHeader()` returning `BLOCK_TIME_FUTURE`, preventing honest peer bans on slight clock skew and eliminating `BLOCK_FAILED_VALID` poisoning in `ConnectBlock()` on backward clock steps or `-reindex-chainstate` while keeping the `+15s` cutoff strictly enforced
