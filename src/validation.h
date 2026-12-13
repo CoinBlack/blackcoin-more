@@ -77,7 +77,8 @@ class SignalInterrupt;
 /** Minimum fee for transactions */
 static const unsigned int MIN_TX_FEE = 10000;
 /** Minimum fee per kB */
-static const unsigned int TX_FEE_PER_KB = 100000;
+static constexpr unsigned int TX_FEE_PER_KB = 100000;
+static_assert(DEFAULT_MIN_RELAY_TX_FEE == TX_FEE_PER_KB, "DEFAULT_MIN_RELAY_TX_FEE must match TX_FEE_PER_KB");
 /** Maximum number of dedicated script-checking threads allowed */
 static const int MAX_SCRIPTCHECK_THREADS = 15;
 /** -par default (number of script-checking threads, 0 = auto) */
