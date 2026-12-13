@@ -516,8 +516,8 @@ public:
         maxSize(0),
         maxAvg(0)
     {
-        maxSize = gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE);
-        maxAvg = gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG);
+        maxSize = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE)));
+        maxAvg = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG)));
     }
 
     bool addHeaders(const CBlockIndex *pindexFirst, const CBlockIndex *pindexLast)
@@ -571,8 +571,8 @@ public:
         {
             points.clear();
             return state.Invalid(BlockValidationResult::BLOCK_HEADER_SPAM, "header-spam",
-                strprintf("peer %d discouraged/disconnected for header spam (avg=%.2f/%u, headers=%u, max=%u, size=%u)",
-                          peerId, nAvgValue, maxAvg, nHeaders, maxSize, size));
+                strprintf("peer %d discouraged/disconnected for header spam (avg=%.2f/%u, headers=%u/%u, maxCount=%u/%u, size=%u)",
+                          peerId, nAvgValue, maxAvg, nHeaders, maxSize, maxCount, maxAvg * 2, size));
         }
 
         return ret;
