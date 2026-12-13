@@ -9,13 +9,19 @@ try:
 except ImportError:
     pass
 
+from decimal import Decimal
+
 from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.descriptors import descsum_create
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error
 )
-from test_framework.wallet_util import WalletUnlock
+from test_framework.wallet_util import (
+    WalletUnlock,
+    get_generate_key,
+)
 
 
 class WalletDescriptorTest(BitcoinTestFramework):
@@ -239,6 +245,67 @@ class WalletDescriptorTest(BitcoinTestFramework):
             conn.execute('INSERT INTO main VALUES(?, ?)', (b'\x07cscript' + b'\x00'*20, b'\x00'))
         conn.close()
         assert_raises_rpc_error(-4, "Unexpected legacy entry in descriptor wallet found.", self.nodes[0].loadwallet, "crashme")
+
+        self.test_p2pk_descriptor_spends()
+
+    def test_p2pk_descriptor_spends(self):
+        self.log.info("Test spending P2PK UTXOs in pkh(...) and explicit pk(...) descriptor wallets")
+        dest = get_generate_key().p2pkh_addr
+        sink = get_generate_key().p2pkh_addr
+
+        # 1. pkh(...) descriptor wallet holding P2PK UTXOs (H2a)
+        self.nodes[0].createwallet(wallet_name="p2pk_pkh", descriptors=True)
+        w_pkh = self.nodes[0].get_wallet_rpc("p2pk_pkh")
+        legacy_addr = w_pkh.getnewaddress(address_type="legacy")
+        pubkey = w_pkh.getaddressinfo(legacy_addr)["pubkey"]
+        self.nodes[0].generatetodescriptor(3, descsum_create(f"pk({pubkey})"), invalid_call=False)
+        self.generatetoaddress(self.nodes[0], COINBASE_MATURITY, sink)
+
+        utxos = w_pkh.listunspent()
+        assert_equal(len(utxos), 3)
+        assert all(u["solvable"] for u in utxos)
+
+        # walletprocesspsbt must sign P2PK input
+        psbt = w_pkh.walletcreatefundedpsbt([{"txid": utxos[0]["txid"], "vout": utxos[0]["vout"]}], [{dest: 1}])["psbt"]
+        processed = w_pkh.walletprocesspsbt(psbt, True)
+        assert_equal(processed["complete"], True)
+        self.nodes[0].sendrawtransaction(processed["hex"])
+
+        # send must complete and broadcast
+        send_res = w_pkh.send({dest: 1}, {"inputs": [{"txid": utxos[1]["txid"], "vout": utxos[1]["vout"]}]})
+        assert_equal(send_res["complete"], True)
+        assert send_res["txid"] in self.nodes[0].getrawmempool()
+
+        # sendall must not trip CHECK_NONFATAL(output.input_bytes > 0) and must complete
+        sendall_res = w_pkh.sendall([dest])
+        assert_equal(sendall_res["complete"], True)
+        assert sendall_res["txid"] in self.nodes[0].getrawmempool()
+        w_pkh.unloadwallet()
+
+        # 2. Explicit pk(WIF) blank descriptor wallet with no pkh(...) descriptor (H2b)
+        self.nodes[0].createwallet(wallet_name="p2pk_pk_only", blank=True, descriptors=True)
+        w_pk = self.nodes[0].get_wallet_rpc("p2pk_pk_only")
+        pk_key = get_generate_key()
+        import_res = w_pk.importdescriptors([{"desc": descsum_create(f"pk({pk_key.privkey})"), "timestamp": "now"}])
+        assert_equal(import_res[0]["success"], True)
+
+        self.nodes[0].generatetodescriptor(1, descsum_create(f"pk({pk_key.pubkey})"), invalid_call=False)
+        self.generatetoaddress(self.nodes[0], COINBASE_MATURITY, sink)
+
+        pk_utxos = w_pk.listunspent()
+        assert_equal(len(pk_utxos), 1)
+        assert_equal(pk_utxos[0]["solvable"], True)
+
+        rawtx = self.nodes[0].createrawtransaction(
+            [{"txid": pk_utxos[0]["txid"], "vout": pk_utxos[0]["vout"]}],
+            {dest: pk_utxos[0]["amount"] - Decimal("0.01")},
+        )
+        signed = w_pk.signrawtransactionwithwallet(rawtx)
+        assert_equal(signed["complete"], True)
+        txid = self.nodes[0].sendrawtransaction(signed["hex"])
+        assert txid in self.nodes[0].getrawmempool()
+        self.generatetoaddress(self.nodes[0], 1, sink)
+        w_pk.unloadwallet()
 
 
 if __name__ == '__main__':

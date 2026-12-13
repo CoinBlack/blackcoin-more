@@ -15,6 +15,7 @@ from test_framework.address import (
     key_to_p2wpkh,
 )
 from test_framework.bdb import BTREE_MAGIC
+from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.descriptors import descsum_create
 from test_framework.key import ECPubKey
 from test_framework.test_framework import BitcoinTestFramework
@@ -430,12 +431,20 @@ class WalletMigrationTest(BitcoinTestFramework):
         desc = descsum_create("pk(" + addr_info["pubkey"] + ")")
 
         self.nodes[0].generatetodescriptor(1, desc, invalid_call=False)
+        sink = get_generate_key().p2pkh_addr
+        self.generatetoaddress(self.nodes[0], COINBASE_MATURITY, sink)
 
         bals = wallet.getbalances()
 
         wallet.migratewallet()
 
         assert_equal(bals, wallet.getbalances())
+
+        # Spend the migrated P2PK coinbase to guard the combo(...) path
+        res = wallet.sendall([sink])
+        assert_equal(res["complete"], True)
+        assert res["txid"] in self.nodes[0].getrawmempool()
+        self.generatetoaddress(self.nodes[0], 1, sink)
 
     def test_encrypted(self):
         self.log.info("Test migration of an encrypted wallet")
