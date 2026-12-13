@@ -516,8 +516,8 @@ public:
         maxSize(0),
         maxAvg(0)
     {
-        maxSize = gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE);
-        maxAvg = gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG);
+        maxSize = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE)));
+        maxAvg = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG)));
     }
 
     bool addHeaders(const CBlockIndex *pindexFirst, const CBlockIndex *pindexLast)
@@ -571,8 +571,8 @@ public:
         {
             points.clear();
             return state.Invalid(BlockValidationResult::BLOCK_HEADER_SPAM, "header-spam",
-                strprintf("peer %d discouraged/disconnected for header spam (avg=%.2f/%u, headers=%u, max=%u, size=%u)",
-                          peerId, nAvgValue, maxAvg, nHeaders, maxSize, size));
+                strprintf("peer %d discouraged/disconnected for header spam (avg=%.2f/%u, headers=%u/%u, maxCount=%u/%u, size=%u)",
+                          peerId, nAvgValue, maxAvg, nHeaders, maxSize, maxCount, maxAvg * 2, size));
         }
 
         return ret;
@@ -1425,8 +1425,10 @@ static constexpr std::chrono::seconds SERVICE_HEADERS_TTL = 1h;
 
 // blackcoin: port of Header spam protection by Qtum
 CNodeHeaders& PeerManagerImpl::ServiceHeaders(const CService& address) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-    unsigned short port =
-            gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) ? 0 : address.GetPort();
+    // Never ignore port for local addresses (e.g. inbound Tor/onion peers arriving
+    // via 127.0.0.1:<ephemeral>) so distinct peers do not collapse into one bucket.
+    const bool ignore_port = gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) && !address.IsLocal();
+    unsigned short port = ignore_port ? 0 : address.GetPort();
     CService addr(address, port);
     const auto now = GetTime<std::chrono::seconds>();
 
@@ -5728,6 +5730,7 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode& pnode, Peer& peer)
         LogPrint(BCLog::NET, "Warning: disconnecting but not discouraging %s peer %d!\n",
                  pnode.m_inbound_onion ? "inbound onion" : "local", peer.m_id);
         pnode.fDisconnect = true;
+        WITH_LOCK(cs_main, m_service_headers.erase(pnode.addr));
         return true;
     }
 

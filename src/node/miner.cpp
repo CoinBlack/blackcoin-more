@@ -95,8 +95,11 @@ int64_t UpdateTime(CBlock* pblock, const Consensus::Params& consensusParams, con
 int64_t GetMaxTransactionTime(CBlock* pblock)
 {
     int64_t maxTransactionTime = 0;
-    for (std::vector<CTransactionRef>::const_iterator it(pblock->vtx.begin()); it != pblock->vtx.end(); ++it)
-        maxTransactionTime = std::max(maxTransactionTime, (int64_t)it->get()->nTime);
+    for (std::vector<CTransactionRef>::const_iterator it(pblock->vtx.begin()); it != pblock->vtx.end(); ++it) {
+        if (static_cast<int32_t>(it->get()->version) < 2) {
+            maxTransactionTime = std::max(maxTransactionTime, (int64_t)it->get()->nTime);
+        }
+    }
     return maxTransactionTime;
 }
 
@@ -354,8 +357,9 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
         if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
             return false;
         }
-        // peercoin: timestamp limit
-        if (it->GetTx().nTime > GetAdjustedTimeSeconds() || (nTime && it->GetTx().nTime > nTime)) {
+        // peercoin: timestamp limit (v1 txs only; v2+ txs have no serialized nTime)
+        if (static_cast<int32_t>(it->GetTx().version) < 2 &&
+            (it->GetTx().nTime > GetAdjustedTimeSeconds() || (nTime && it->GetTx().nTime > nTime))) {
             return false;
         }
     }
