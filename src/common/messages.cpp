@@ -118,6 +118,8 @@ bilingual_str PSBTErrorString(PSBTError err)
             return Untranslated("External signer failed to sign");
         case PSBTError::UNSUPPORTED:
             return Untranslated("Signer does not support PSBT");
+        case PSBTError::WALLET_UNLOCK_STAKING_ONLY:
+            return Untranslated("Wallet is unlocked for staking only");
         // no default case, so the compiler can warn about missing cases
     }
     assert(false);

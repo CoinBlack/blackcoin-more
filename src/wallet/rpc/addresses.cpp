@@ -408,7 +408,10 @@ RPCHelpMan newkeypool()
     LOCK(pwallet->cs_wallet);
 
     LegacyScriptPubKeyMan& spk_man = EnsureLegacyScriptPubKeyMan(*pwallet, true);
-    spk_man.NewKeyPool();
+    EnsureWalletIsUnlocked(*pwallet);
+    if (!spk_man.NewKeyPool()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing keypool.");
+    }
 
     return UniValue::VNULL;
 },

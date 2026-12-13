@@ -20,6 +20,7 @@ enum class PSBTError {
     EXTERNAL_SIGNER_NOT_FOUND,
     EXTERNAL_SIGNER_FAILED,
     UNSUPPORTED,
+    WALLET_UNLOCK_STAKING_ONLY,
 };
 } // namespace common
 

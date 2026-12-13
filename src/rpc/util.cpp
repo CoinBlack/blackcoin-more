@@ -389,6 +389,8 @@ RPCErrorCode RPCErrorFromPSBTError(PSBTError err)
             return RPC_INVALID_PARAMETER;
         case PSBTError::SIGHASH_MISMATCH:
             return RPC_DESERIALIZATION_ERROR;
+        case PSBTError::WALLET_UNLOCK_STAKING_ONLY:
+            return RPC_WALLET_UNLOCK_NEEDED;
         default: break;
     }
     return RPC_TRANSACTION_ERROR;

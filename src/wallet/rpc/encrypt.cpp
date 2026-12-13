@@ -68,17 +68,12 @@ RPCHelpMan walletpassphrase()
             throw JSONRPCError(RPC_INVALID_PARAMETER, "passphrase cannot be empty");
         }
 
-        // Used to restore m_wallet_unlock_staking_only value in case of unlock failure
-        bool tmpStakingOnly = pwallet->m_wallet_unlock_staking_only;
-
         // ppcoin: if user OS account compromised prevent trivial sendmoney commands
-        if (request.params.size() > 2)
-            pwallet->m_wallet_unlock_staking_only = request.params[2].get_bool();
-        else
-            pwallet->m_wallet_unlock_staking_only = false;
+        // Apply staking_only inside Unlock() only after passphrase verification succeeds
+        // so failed attempts cannot transiently clear m_wallet_unlock_staking_only.
+        const bool staking_only = !request.params[2].isNull() && request.params[2].get_bool();
 
-        if (!pwallet->Unlock(strWalletPass)) {
-            pwallet->m_wallet_unlock_staking_only = tmpStakingOnly;
+        if (!pwallet->Unlock(strWalletPass, staking_only)) {
             // Check if the passphrase has a null character (see #27067 for details)
             if (strWalletPass.find('\0') == std::string::npos) {
                 throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
