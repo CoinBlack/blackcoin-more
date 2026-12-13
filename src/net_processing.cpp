@@ -1257,8 +1257,10 @@ static constexpr size_t MAX_SERVICE_HEADERS_ENTRIES = 1024;
 static constexpr std::chrono::seconds SERVICE_HEADERS_TTL = 1h;
 
 CNodeHeaders& PeerManagerImpl::ServiceHeaders(const CService& address) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-    unsigned short port =
-            gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) ? 0 : address.GetPort();
+    // Never ignore port for local addresses (e.g. inbound Tor/onion peers arriving
+    // via 127.0.0.1:<ephemeral>) so distinct peers do not collapse into one bucket.
+    const bool ignore_port = gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) && !address.IsLocal();
+    unsigned short port = ignore_port ? 0 : address.GetPort();
     CService addr(address, port);
     const auto now = GetTime<std::chrono::seconds>();
 
@@ -5330,6 +5332,7 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode& pnode, Peer& peer)
         LogPrint(BCLog::NET, "Warning: disconnecting but not discouraging %s peer %d!\n",
                  pnode.m_inbound_onion ? "inbound onion" : "local", peer.m_id);
         pnode.fDisconnect = true;
+        WITH_LOCK(cs_main, m_service_headers.erase(pnode.addr));
         return true;
     }
 
