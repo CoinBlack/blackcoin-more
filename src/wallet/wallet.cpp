@@ -604,7 +604,7 @@ void CWallet::UpgradeDescriptorCache()
     SetWalletFlag(WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
 }
 
-bool CWallet::Unlock(const SecureString& strWalletPassphrase)
+bool CWallet::Unlock(const SecureString& strWalletPassphrase, std::optional<bool> staking_only)
 {
     CCrypter crypter;
     CKeyingMaterial _vMasterKey;
@@ -617,7 +617,7 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 continue; // try another master key
-            if (Unlock(_vMasterKey)) {
+            if (Unlock(_vMasterKey, staking_only)) {
                 // Now that we've unlocked, upgrade the key metadata
                 UpgradeKeyMetadata();
                 // Now that we've unlocked, upgrade the descriptor cache
@@ -2273,6 +2273,9 @@ std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bo
         *n_signed = 0;
     }
     LOCK(cs_wallet);
+    if (sign && !IsLocked() && m_wallet_unlock_staking_only) {
+        return PSBTError::WALLET_UNLOCK_STAKING_ONLY;
+    }
     // Get all of the previous transactions
     for (unsigned int i = 0; i < psbtx.tx->vin.size(); ++i) {
         const CTxIn& txin = psbtx.tx->vin[i];
@@ -3614,7 +3617,7 @@ bool CWallet::Lock()
     return true;
 }
 
-bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
+bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn, std::optional<bool> staking_only)
 {
     {
         LOCK(cs_wallet);
@@ -3624,6 +3627,9 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
             }
         }
         vMasterKey = vMasterKeyIn;
+        if (staking_only.has_value()) {
+            m_wallet_unlock_staking_only = *staking_only;
+        }
     }
     NotifyStatusChanged(this);
     return true;
