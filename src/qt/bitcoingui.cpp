@@ -42,7 +42,9 @@
 #include <util/translation.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <functional>
+#include <limits>
 
 #include <QAction>
 #include <QActionGroup>
