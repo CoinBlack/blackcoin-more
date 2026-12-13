@@ -4430,9 +4430,10 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
 
         // Restore the backup
         DatabaseStatus status;
+        bilingual_str restore_error;
         std::vector<bilingual_str> warnings;
-        if (!RestoreWallet(context, temp_backup_location, wallet_name, /*load_on_start=*/std::nullopt, status, error, warnings)) {
-            error += _("\nUnable to restore backup of wallet.");
+        if (!RestoreWallet(context, temp_backup_location, wallet_name, /*load_on_start=*/std::nullopt, status, restore_error, warnings)) {
+            error += restore_error + _("\nUnable to restore backup of wallet.");
             return util::Error{error};
         }
 
