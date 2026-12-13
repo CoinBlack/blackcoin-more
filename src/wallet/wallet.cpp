@@ -3726,6 +3726,16 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
     LegacyScriptPubKeyMan* spkm = GetLegacyScriptPubKeyMan();
     if (spkm && spkm->CanProvide(script, sigdata)) return spkm->GetSolvingProvider(script);
 
+    // Blackcoin: P2PK outputs are treated as IsMine via PKHash (pkh(...) descriptor wallets);
+    // fall back to the P2PKH script with a fresh SignatureData so spendable P2PK UTXOs remain solvable.
+    std::vector<std::vector<unsigned char>> vSolutions;
+    if (Solver(script, vSolutions) == TxoutType::PUBKEY && !vSolutions.empty()) {
+        CPubKey pubkey(vSolutions[0]);
+        if (pubkey.IsValid()) {
+            return GetSolvingProvider(GetScriptForDestination(PKHash(pubkey)));
+        }
+    }
+
     return nullptr;
 }
 
