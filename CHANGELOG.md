@@ -1,5 +1,15 @@
 # Changelog
 
+## v28.4.2-pre_20261213 (2026-12-13)
+- **Wallet & RPC security:**
+  - Enforced staking-only unlock inside `CWallet::FillPSBT()` (blocking `send` / `sendall` / `walletprocesspsbt` from signing on a staking-only wallet), moved `m_wallet_unlock_staking_only` updates inside `CWallet::Unlock()` under `cs_wallet` (closing the `walletpassphrase` race and handling `null` third args), locked `cs_wallet` before `EnsureWalletIsUnlocked()` in `listdescriptors`, gated `newkeypool` on `EnsureWalletIsUnlocked()` with return-value checking, and masked stale `unlocked_staking_only` in `getwalletinfo` when locked
+  - Fixed P2PK output solving (`CWallet::GetSolvingProvider()`), PSBT signing (`DescriptorScriptPubKeyMan::FillPSBT()`), and explicit `pk(...)` signing (`DescriptorScriptPubKeyMan::SignTransaction()`) in descriptor wallets — resolving `sendall` `CHECK_NONFATAL` failures, incomplete `send` / `walletprocesspsbt` results for P2PK UTXOs in `pkh(...)` wallets, and broken `pk(...)` spending/coinstake signing
+- **P2P & networking:**
+  - Restored `STALE_CHECK_INTERVAL` from `256s` to `10min`, eliminating excessive stale-tip extra-outbound peer churn during steady state and initial header presync
+  - Updated `contrib/devtools/headerssync-params.py` for Blackcoin's chain parameters (64s spacing, 6.132M headers, 52B `CompressedHeader`) and regenerated `HEADER_COMMITMENT_PERIOD` (`617`) and `REDOWNLOAD_BUFFER_SIZE` (`10885`) in `src/headerssync.cpp`
+- **Qt:**
+  - Fixed `OptionsModel` `ReserveBalance` unit conversion (`qlonglong` satoshis vs. `FormatMoney()` BLK strings in `settings.json`) and legacy `nReserveBalance` `QSettings` migration, fixing the 10^8× inflated reserve balance, zeroed Reserve field display, and spurious restart-required prompt on every Options OK click
+
 ## v28.4.2-pre_20261212 (2026-12-12)
 - **Validation & mempool:**
   - Guarded `nStakeModifier` updates in `ConnectBlock()` on `!fJustCheck` and marked updated block-index entries dirty so they flush cleanly to disk
