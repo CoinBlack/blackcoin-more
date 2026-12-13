@@ -75,8 +75,7 @@ static constexpr int32_t MAX_OUTBOUND_PEERS_TO_PROTECT_FROM_DISCONNECT = 8;
 // Restore 20min (matching Bitcoin Core/Qtum/26.2 and p2p_outbound_eviction.py) so initial 6.13M-header PRESYNC isn't evicted mid-sync
 static constexpr auto CHAIN_SYNC_TIMEOUT{20min};
 /** How frequently to check for stale tips */
-// blackcoin: change to reflect 4 block at 64s block time (Bitcoin default is 1 block at 10min block time)
-static constexpr auto STALE_CHECK_INTERVAL{256s};
+static constexpr auto STALE_CHECK_INTERVAL{10min};
 /** How frequently to check for extra outbound peers and disconnect */
 static constexpr auto EXTRA_PEER_CHECK_INTERVAL{45s};
 /** Minimum time an outbound-peer-eviction candidate must be connected for, in order to evict */
