@@ -3774,8 +3774,11 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
         if (block.vtx[i]->IsCoinBase())
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-multiple", "more than one coinbase");
 
-    // Check coinbase timestamp
-    if (block.GetBlockTime() > FutureDrift(chainstate, block.vtx[0]->nTime ? (int64_t)block.vtx[0]->nTime : block.GetBlockTime()))
+    // Check coinbase timestamp (v1 coinbase only; v2+ txs have no serialized nTime)
+    const int64_t nCoinbaseTime = (static_cast<int32_t>(block.vtx[0]->version) < 2 && block.vtx[0]->nTime)
+        ? (int64_t)block.vtx[0]->nTime
+        : block.GetBlockTime();
+    if (block.GetBlockTime() > FutureDrift(chainstate, nCoinbaseTime))
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-time", "coinbase timestamp is too early");
 
     // Check coinstake timestamp
