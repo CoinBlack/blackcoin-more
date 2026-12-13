@@ -5,12 +5,15 @@
 #include <config/bitcoin-config.h> // IWYU pragma: keep
 
 #include <common/args.h>
+#include <consensus/amount.h>
 #include <init.h>
+#include <interfaces/node.h>
 #include <qt/bitcoin.h>
 #include <qt/guiutil.h>
 #include <qt/test/optiontests.h>
 #include <test/util/setup_common.h>
 
+#include <QMetaType>
 #include <QSettings>
 #include <QTest>
 
@@ -143,4 +146,40 @@ void OptionTests::extractFilter()
 
     filter = QString("Image (*.png *.jpg)");
     QCOMPARE(GUIUtil::ExtractFirstSuffixFromFilter(filter), "png");
+}
+
+void OptionTests::reserveBalance()
+{
+#ifdef ENABLE_WALLET
+    // 1. Legacy QSettings (satoshis) migration -> BLK decimal string in settings.json, no restart prompt after Init
+    QSettings settings;
+    settings.setValue("nReserveBalance", qlonglong(10 * COIN));
+    settings.sync();
+
+    OptionsModel options{m_node};
+    bilingual_str error;
+    QVERIFY(options.Init(error));
+    QVERIFY(!settings.contains("nReserveBalance"));
+    QVERIFY(!options.isRestartRequired());
+    QCOMPARE(m_node.getPersistentSetting("reservebalance").get_str(), std::string("10.00000000"));
+
+    // 2. getOption must return satoshis as LongLong (matching BitcoinAmountField::value)
+    const QVariant loaded = options.getOption(OptionsModel::ReserveBalance);
+    QCOMPARE(loaded.userType(), int(QMetaType::LongLong));
+    QCOMPARE(loaded, QVariant(qlonglong(10 * COIN)));
+
+    // 3. Submitting unchanged value must not trigger restart required
+    QVERIFY(options.setOption(OptionsModel::ReserveBalance, loaded));
+    QVERIFY(!options.isRestartRequired());
+
+    // 4. setOption must convert satoshis -> BLK string and set restart required
+    QVERIFY(options.setOption(OptionsModel::ReserveBalance, qlonglong(COIN)));
+    QVERIFY(options.isRestartRequired());
+    QCOMPARE(m_node.getPersistentSetting("reservebalance").get_str(), std::string("1.00000000"));
+    QCOMPARE(options.getOption(OptionsModel::ReserveBalance), QVariant(qlonglong(COIN)));
+
+    // Cleanup
+    options.setRestartRequired(false);
+    m_node.updateRwSetting("reservebalance", {});
+#endif
 }
