@@ -360,6 +360,8 @@ RPCErrorCode RPCErrorFromTransactionError(TransactionError terr)
             return RPC_INVALID_PARAMETER;
         case TransactionError::SIGHASH_MISMATCH:
             return RPC_DESERIALIZATION_ERROR;
+        case TransactionError::WALLET_UNLOCK_STAKING_ONLY:
+            return RPC_WALLET_UNLOCK_NEEDED;
         default: break;
     }
     return RPC_TRANSACTION_ERROR;

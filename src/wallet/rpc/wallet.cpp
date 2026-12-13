@@ -121,7 +121,7 @@ static RPCHelpMan getwalletinfo()
     }
     if (pwallet->IsCrypted()) {
         obj.pushKV("unlocked_until", pwallet->nRelockTime);
-        bool stakingOnly = pwallet->m_wallet_unlock_staking_only;
+        bool stakingOnly = !pwallet->IsLocked() && pwallet->m_wallet_unlock_staking_only;
         obj.pushKV("unlocked_staking_only", stakingOnly);
     }
     obj.pushKV("paytxfee", ValueFromAmount(pwallet->m_pay_tx_fee.GetFeePerK()));
