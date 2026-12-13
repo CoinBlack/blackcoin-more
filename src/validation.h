@@ -77,7 +77,8 @@ class SignalInterrupt;
 /** Minimum fee for transactions */
 static const unsigned int MIN_TX_FEE = 10000;
 /** Minimum fee per kB */
-static const unsigned int TX_FEE_PER_KB = 100000;
+static constexpr unsigned int TX_FEE_PER_KB = 100000;
+static_assert(DEFAULT_MIN_RELAY_TX_FEE == TX_FEE_PER_KB, "DEFAULT_MIN_RELAY_TX_FEE must match TX_FEE_PER_KB");
 // blackcoin: probably not needed, no pruning allowed
 /** Block files containing a block-height within MIN_BLOCKS_TO_KEEP of ActiveChain().Tip() will not be pruned. */
 static const unsigned int MIN_BLOCKS_TO_KEEP = 288;
