@@ -102,6 +102,7 @@ OptionsDialog::OptionsDialog(QWidget* parent, bool enableWallet)
     ui->databaseCache->setMaximum(nMaxDbCache);
     ui->threadsScriptVerif->setMinimum(-GetNumCores());
     ui->threadsScriptVerif->setMaximum(MAX_SCRIPTCHECK_THREADS);
+    ui->reserveBalance->SetMaxValue(9999999999LL * COIN); // match ParseMoney 10-digit whole-part limit
     ui->donationPercentage->setMinimum(wallet::MIN_DONATION_PERCENTAGE);
     ui->donationPercentage->setMaximum(wallet::MAX_DONATION_PERCENTAGE);
 
