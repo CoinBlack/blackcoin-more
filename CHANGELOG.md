@@ -1,10 +1,14 @@
 # Changelog
 
 ## v28.4.2-pre_20261213 (2026-12-13)
-- **Wallet & RPC security:**
+- **Wallet & RPC:**
   - Enforced staking-only unlock inside `CWallet::FillPSBT()` (blocking `send` / `sendall` / `walletprocesspsbt` from signing on a staking-only wallet), moved `m_wallet_unlock_staking_only` updates inside `CWallet::Unlock()` under `cs_wallet` (closing the `walletpassphrase` race and handling `null` third args), locked `cs_wallet` before `EnsureWalletIsUnlocked()` in `listdescriptors`, gated `newkeypool` on `EnsureWalletIsUnlocked()` with return-value checking, and masked stale `unlocked_staking_only` in `getwalletinfo` when locked
   - Fixed P2PK output solving (`CWallet::GetSolvingProvider()`), PSBT signing (`DescriptorScriptPubKeyMan::FillPSBT()`), and explicit `pk(...)` signing (`DescriptorScriptPubKeyMan::SignTransaction()`) in descriptor wallets — resolving `sendall` `CHECK_NONFATAL` failures, incomplete `send` / `walletprocesspsbt` results for P2PK UTXOs in `pkh(...)` wallets, and broken `pk(...)` spending/coinstake signing
+  - Removed leftover CLI conversion entries (`fee_rate`, `conf_target`, `replaceable`) for `fundrawtransaction` and `walletcreatefundedpsbt` in `src/rpc/client.cpp`
+- **Validation & miner:**
+  - Guarded remaining `tx.nTime` reads (`BlockAssembler::TestPackageTransactions()`, `GetMaxTransactionTime()`, and `CheckBlock()`'s `bad-cb-time` check) on `version < 2` so locally created v2 transactions and coinbases match wire behavior (`nTime == 0`) without affecting v1 transactions or coinstake handling
 - **P2P & networking:**
+  - Isolated local and inbound Tor/onion peers in `HeaderSpamFilter` (`ServiceHeaders()` now preserves the port when `address.IsLocal()`, preventing inbound onion peers on `127.0.0.1:<ephemeral>` from colliding in one `127.0.0.1:0` spam bucket, and `MaybeDiscourageAndDisconnect()` erases only that disconnected peer's exact entry), clamped negative `-headerspamfiltermaxsize` / `-headerspamfiltermaxavg` args to `0`, and logged `maxCount` alongside `headers`/`maxSize` in `CNodeHeaders::updateState()`
   - Restored `STALE_CHECK_INTERVAL` from `256s` to `10min`, eliminating excessive stale-tip extra-outbound peer churn during steady state and initial header presync
   - Updated `contrib/devtools/headerssync-params.py` for Blackcoin's chain parameters (64s spacing, 6.132M headers, 52B `CompressedHeader`) and regenerated `HEADER_COMMITMENT_PERIOD` (`617`) and `REDOWNLOAD_BUFFER_SIZE` (`10885`) in `src/headerssync.cpp`
 - **Qt:**
