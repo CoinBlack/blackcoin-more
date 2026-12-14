@@ -156,7 +156,7 @@
   - `[x]` Dead CLI conversion entries (`fee_rate`, `conf_target`, `replaceable`) in `src/rpc/client.cpp:135, 153-157`: ✅ fixed (`59f87281e5` / `v26.2: 2afa275384`; `feeRate` is active and kept).
   - `[-]` `enforce_BIP94` checks (`src/validation.cpp:4065`, `src/node/miner.cpp:75`): **WontFix / Upstream parity** — standard Bitcoin Core 28.4 Testnet4 flag set to `false` in `chainparams.cpp`; keep to avoid future rebase conflicts.
   - `[x]` `RebaseAudit` `7c` (`-txversion` uncaught `std::stoi` in `src/rpc/rawtransaction_util.cpp:146` & `src/wallet/spend.cpp:987` / `v26.2:131, 948`): ✅ fixed (`f5733ec7f8` / `v26.2: 9bb5386a9f`) — switched both sites to `gArgs.GetIntArg("-txversion", CTransaction::CURRENT_VERSION)`.
-  - `[x]` `RebaseAudit` `7d` (`-checkmempool` `CTxMemPool::check()` `nBlockTime` in `src/txmempool.{h,cpp}` & `src/validation.cpp`): ✅ fixed in working tree (both `v28.4` & `v26.2`, pending commit) — added optional `int64_t nBlockTime = 0` and passed `max(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())` from `validation.cpp`.
+  - `[x]` `RebaseAudit` `7d` (`-checkmempool` `CTxMemPool::check()` `nBlockTime` in `src/txmempool.{h,cpp}` & `src/validation.cpp`): ✅ fixed (`3d7d132deb` / `v26.2: 2be5385ba1`) — added optional `int64_t nBlockTime = 0` and passed `max(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())` from `validation.cpp`.
 
 ---
 

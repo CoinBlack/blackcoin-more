@@ -262,9 +262,9 @@ No protocol or security bugs were found in any historical commit (`v28.4.1` → 
 1. **`[COSMETIC — v28.4.2 — ✅ FIXED]` `getstakinginfo` initial `search-interval` equaled Unix epoch timestamp (`1796840448`) on a newly loaded wallet (`src/node/miner.cpp:241–242, 274–275`):**
    - When a freshly loaded/created wallet performed its first stake search, `pwallet->m_last_coin_stake_search_time` was `0`, so `nSearchTime - pwallet->m_last_coin_stake_search_time` computed `now - 0` (`~1.79e9` seconds) until the second 16-second tick.
    - **Fix applied:** Guarded both updates in `src/node/miner.cpp` with `pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time`.
-2. **`[LOW — v26.2.x Backport Candidates]` Wallet RPC guards not yet backported from `v28.4.1`:**
-   - **`optimizeutxoset` (`f1644ed078`):** `v28.4.2` rejects `amount <= 0` immediately (`-8 Invalid amount: must be greater than 0`), whereas `v26.2.1` only returned `-6 No available coins` because the temp wallet was empty (on a funded wallet, `amount = 0` would divide by zero).
-   - **`burnwallet` (`b1fbc7cb68`):** `v28.4.2` acquires `cs_wallet` and checks balance upfront (`-6 Insufficient funds`), whereas `v26.2.1` fell through to `SendMoney()`.
+2. **`[LOW — v26.2.x Backport Candidates]` Wallet RPC guards from `v28.4.1`:**
+   - **`optimizeutxoset` `amount <= 0` guard (`f1644ed078`):** ✅ **FIXED in `v26.2` (`6116f61cf4`)** — `v26.2` now rejects `amount <= 0` immediately (`-8 Invalid amount: must be greater than 0`) and guards empty-output construction *(note: the `max_vsize` output-count OOM cap from `f1644ed078` remains tracked in `DeepInvestigator.md` Section 4)*.
+   - **`burnwallet` (`b1fbc7cb68`):** still open in `v26.2` — `v28.4.2` acquires `cs_wallet` and checks balance upfront (`-6 Insufficient funds`), whereas `v26.2.1` falls through to `SendMoney()`.
 3. **`[NOTE — Expected P2P Behavior]`:**
    - **Pre-checkpoint P2P headers (`B3b`):** On Mainnet/Testnet, single-header forks branching below `6132000` / `3056000` are safely absorbed by `TryLowWorkHeadersSync` (PRESYNC) without touching `m_block_index`; direct `AcceptBlockHeader()` testing via `submitheader` verified both new (`bad-fork-hardened-checkpoint` / `bad-fork-prior-to-checkpoint`) and cached-invalid (`1455d9575a`) rejections on both versions.
    - **Rolling-checkpoint `BLOCK_HEADER_SYNC` (`B3c`):** `v28.4.2` intentionally disconnects peers on `BLOCK_HEADER_SYNC` (`11c167a0dc`), whereas `v26.2.1` adds 1/100 DoS point (`Misbehaving(*peer, 1)`).
