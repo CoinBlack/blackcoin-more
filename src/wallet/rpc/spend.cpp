@@ -440,6 +440,9 @@ RPCHelpMan optimizeutxoset()
     }
 
     CAmount fee = GetMinFee(nBytes + (unsigned int)(remaining / amount) * nBytesPerOut, GetAdjustedTimeSeconds());
+    if (remaining <= fee || remaining - fee <= amount) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Amount too large for the selected coins; no output could be created");
+    }
     while (remaining > amount + fee) {
         recipients.push_back(recipient);
         remaining -= amount;
