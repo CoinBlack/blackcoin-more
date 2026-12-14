@@ -75,7 +75,7 @@ int64_t GetMaxTransactionTime(CBlock* pblock)
 {
     int64_t maxTransactionTime = 0;
     for (std::vector<CTransactionRef>::const_iterator it(pblock->vtx.begin()); it != pblock->vtx.end(); ++it) {
-        if (static_cast<int32_t>(it->get()->version) < 2) {
+        if (static_cast<int32_t>(it->get()->nVersion) < 2) {
             maxTransactionTime = std::max(maxTransactionTime, (int64_t)it->get()->nTime);
         }
     }
@@ -326,7 +326,7 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
             return false;
         }
         // peercoin: timestamp limit (v1 txs only; v2+ txs have no serialized nTime)
-        if (static_cast<int32_t>(it->GetTx().version) < 2 &&
+        if (static_cast<int32_t>(it->GetTx().nVersion) < 2 &&
             (it->GetTx().nTime > GetAdjustedTimeSeconds() || (nTime && it->GetTx().nTime > nTime))) {
             return false;
         }

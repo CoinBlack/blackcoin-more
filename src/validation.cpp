@@ -3780,7 +3780,7 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-multiple", "more than one coinbase");
 
     // Check coinbase timestamp (v1 coinbase only; v2+ txs have no serialized nTime)
-    const int64_t nCoinbaseTime = (static_cast<int32_t>(block.vtx[0]->version) < 2 && block.vtx[0]->nTime)
+    const int64_t nCoinbaseTime = (static_cast<int32_t>(block.vtx[0]->nVersion) < 2 && block.vtx[0]->nTime)
         ? (int64_t)block.vtx[0]->nTime
         : block.GetBlockTime();
     if (block.GetBlockTime() > FutureDrift(chainstate, nCoinbaseTime))
