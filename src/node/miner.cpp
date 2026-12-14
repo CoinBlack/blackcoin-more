@@ -243,7 +243,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
                     *pfPoSCancel = false;
                 }
             }
-            pwallet->m_last_coin_stake_search_interval = nSearchTime - nLastCoinStakeSearchTime;
+            pwallet->m_last_coin_stake_search_interval.store(nSearchTime - nLastCoinStakeSearchTime);
             nLastCoinStakeSearchTime = nSearchTime;
         }
         if (*pfPoSCancel)
@@ -546,7 +546,7 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
 void IncrementExtraNonce(CBlock* pblock, const CBlockIndex* pindexPrev, unsigned int& nExtraNonce)
 {
     // Update nExtraNonce
-    static uint256 hashPrevBlock;
+    static thread_local uint256 hashPrevBlock;
     if (hashPrevBlock != pblock->hashPrevBlock) {
         nExtraNonce = 0;
         hashPrevBlock = pblock->hashPrevBlock;
@@ -694,7 +694,7 @@ void PoSMiner(CWallet *pwallet)
         while (true)
         {
             while (pwallet->IsLocked() || !pwallet->m_enabled_staking || fReindex || pwallet->chain().chainman().m_blockman.m_importing) {
-                pwallet->m_last_coin_stake_search_interval = 0;
+                pwallet->m_last_coin_stake_search_interval.store(0);
                 if (!SleepStaker(pwallet, 5000))
                     return;
             }
@@ -703,14 +703,14 @@ void PoSMiner(CWallet *pwallet)
             // on an obsolete chain. In regtest mode we expect to fly solo.
             if (!Params().MineBlocksOnDemand()) {
                 while (pwallet->chain().getNodeCount(ConnectionDirection::Both) == 0 || pwallet->chain().isInitialBlockDownload()) {
-                    pwallet->m_last_coin_stake_search_interval = 0;
+                    pwallet->m_last_coin_stake_search_interval.store(0);
                     if (!SleepStaker(pwallet, 10000))
                         return;
                 }
             }
 
             while (GuessVerificationProgress(Params().TxData(), pwallet->chain().getTip()) < 0.996) {
-                pwallet->m_last_coin_stake_search_interval = 0;
+                pwallet->m_last_coin_stake_search_interval.store(0);
                 pwallet->WalletLogPrintf("Staker thread sleeps while sync at %f\n", GuessVerificationProgress(Params().TxData(), pwallet->chain().getTip()));
                 if (!SleepStaker(pwallet, 10000))
                     return;
