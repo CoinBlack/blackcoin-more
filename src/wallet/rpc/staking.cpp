@@ -59,7 +59,7 @@ static RPCHelpMan getstakinginfo()
     {
         LOCK(pwallet->cs_wallet);
         nWeight = pwallet->GetStakeWeight();
-        lastCoinStakeSearchInterval = pwallet->m_enabled_staking ? pwallet->m_last_coin_stake_search_interval : 0;
+        lastCoinStakeSearchInterval = pwallet->m_enabled_staking ? pwallet->m_last_coin_stake_search_interval.load() : 0;
         stakerActive = pwallet->m_enabled_staking && pwallet->m_staker_active.load();
     }
 
@@ -185,23 +185,25 @@ static RPCHelpMan reservebalance()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return NullUniValue;
 
+    LOCK(pwallet->cs_wallet);
+
     if (request.params.size() > 0)
     {
         bool fReserve = request.params[0].get_bool();
         if (fReserve)
         {
             if (request.params.size() == 1)
-                throw std::runtime_error("must provide amount to reserve balance.\n");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "must provide amount to reserve balance.");
             int64_t nAmount = AmountFromValue(request.params[1]);
             nAmount = (nAmount / CENT) * CENT;  // round to cent
             if (nAmount < 0)
-                throw std::runtime_error("amount cannot be negative.\n");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "amount cannot be negative.");
             pwallet->m_reserve_balance = nAmount;
         }
         else
         {
             if (request.params.size() > 1)
-                throw std::runtime_error("cannot specify amount to turn off reserve.\n");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "cannot specify amount to turn off reserve.");
             pwallet->m_reserve_balance = 0;
         }
     }
