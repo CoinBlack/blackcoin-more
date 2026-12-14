@@ -232,15 +232,16 @@ static RPCHelpMan checkkernel()
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
                     {
-                        {RPCResult::Type::BOOL, "found", "?"},
-                        {RPCResult::Type::OBJ, "kernel", "",
+                        {RPCResult::Type::BOOL, "found", "Whether a valid staking kernel was found"},
+                        {RPCResult::Type::OBJ, "kernel", /*optional=*/true, "The winning kernel (only present if found is true)",
                             {
                                 {RPCResult::Type::STR_HEX, "txid", "The transaction hash in hex"},
-                                {RPCResult::Type::NUM, "vout", "?"},
-                                {RPCResult::Type::NUM, "time", "?"},
+                                {RPCResult::Type::NUM, "vout", "The output index"},
+                                {RPCResult::Type::NUM_TIME, "time", "The kernel timestamp"},
                             }},
-                        {RPCResult::Type::STR_HEX, "blocktemplate", "?"},
-                        {RPCResult::Type::NUM, "blocktemplatefees", "?"},
+                        {RPCResult::Type::STR_HEX, "blocktemplate", /*optional=*/true, "Hex-encoded block template (only present if found and createblocktemplate are true)"},
+                        {RPCResult::Type::NUM, "blocktemplatefees", /*optional=*/true, "Total fees in satoshis for the block template (only present if found and createblocktemplate are true)"},
+                        {RPCResult::Type::STR_HEX, "blocktemplatesignkey", /*optional=*/true, "Hex-encoded public key for signing the block template (only present if found and createblocktemplate are true)"},
                     },
                 },
                 RPCExamples{
