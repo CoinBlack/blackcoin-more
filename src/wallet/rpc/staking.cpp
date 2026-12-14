@@ -130,6 +130,7 @@ static RPCHelpMan staking()
                 RPCResult::Type::OBJ, "", "",
                 {
                     {RPCResult::Type::BOOL, "staking", "if staking is active or not. false: inactive, true: active"},
+                    {RPCResult::Type::STR, "error", /*optional=*/true, "Error message if staking could not be enabled"},
                 }
             },
             RPCExamples{
