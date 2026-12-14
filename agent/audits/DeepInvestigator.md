@@ -16,7 +16,7 @@
 >   4. ✅ **Fixed (`v28.4` & `v26.2`):** Qt Options `ReserveBalance` unit conversion, legacy `nReserveBalance` migration, & spurious restart warning (**[H3]**).
 >   5. ✅ **Fixed (`v26.2`):** Backported upstream `wallets/` `fs::remove_all` cleanup chain + PR `#34370` BDB `Files()` safety check (**[H4]**).
 >   6. ✅ **Fixed (`v28.4` & `v26.2`):** All actionable Medium items (**[M1]**, **[M3]**, **[M4]**, **[M5]**, **[M7]**, **[M9]**, **[M10]**, **[M11]**, **[M12]**).
->   7. ✅ **Fixed (`v28.4` & `v26.2`):** Almost all `3. LOW` items — RPC schemas (`getdifficulty`, `getdeploymentinfo`, `getstakinginfo`, `checkkernel`, `staking`), `.isNull()` guards, `p2sh-segwit`/`bech32m` RPC consistency, `-minstakingamount`/`-reservebalance` help & `args`, `staking(true)` `!CanStake()` error, `-txversion` `GetIntArg`, and `CTxMemPool::check()` `nBlockTime`. Only minor dead-code / `getblock*` schema cleanups remain.
+>   7. ✅ **Fixed (`v28.4` & `v26.2`):** Almost all `3. LOW` items — RPC schemas (`getdifficulty`, `getdeploymentinfo`, `getstakinginfo`, `checkkernel`, `staking`), `.isNull()` guards, `p2sh-segwit`/`bech32m` RPC consistency, `-minstakingamount`/`-reservebalance` help & `args`, `staking(true)` `!CanStake()` error, `-txversion` `GetIntArg`, and `CTxMemPool::check()` `nBlockTime`. Only `getblockheader`/`getblock` schema and `getblock(0)` double-read remain open.
 
 ---
 
@@ -138,21 +138,23 @@
 
 - `[~]` **RPC help-schema drift (`v28.4` & `v26.2`)** *(extends `7e` in `RebaseAudit`)*:
   - `[x]` `getdifficulty` (`src/rpc/blockchain.cpp:456-461`): ✅ fixed (`be48036532` / `v26.2: 61981cfc73`) — updated schema to `OBJ` with `proof-of-work` & `proof-of-stake`.
-  - `[ ]` `getblockheader` & `getblock` (`src/rpc/blockchain.cpp:574-592, 721-743`): omit `"flags"`, `"modifier"`, `"signature"`.
+  - `[ ]` `getblockheader` & `getblock` (`v28.4`: `src/rpc/blockchain.cpp:574-592, 721-743`; `v26.2`: `getblock` only):
+    - `v28.4` `blockheaderToJSON()` emits `"flags"` (`STR`) and `"modifier"` (`STR_HEX`) (no `"signature"`); `blockToJSON()` inherits both and emits optional `"signature"` (`STR_HEX`, PoS only).
+    - `v26.2` `blockheaderToJSON()` does **not** emit `"flags"` or `"modifier"` (its `getblockheader` schema already matches runtime); only `blockToJSON()` (`getblock`) emits `"flags"`, `"modifier"`, and optional `"signature"`.
   - `[x]` `getdeploymentinfo` (`src/rpc/blockchain.cpp:1303`): ✅ fixed (`73bdbb3a38` / `v26.2: 816c96b7af`) — restored `NUM_TIME` `"timeout"` under `bip9` in `RPCHelpForDeployment`.
   - `[x]` `getstakinginfo` (`src/wallet/rpc/staking.cpp:34-55`): ✅ fixed (`fc8cf4af09` / `v26.2: 9d6e7b14e7`) — removed dead `"errors"`, added `"blocks"`, optional `"currentblockweight"`/`"currentblocktx"`, `"chain"`, and `"warnings"` (`IsDeprecatedRPCEnabled("warnings")` ternary in `v28.4`, `STR` in `v26.2`).
   - `[x]` `checkkernel` (`src/wallet/rpc/staking.cpp:249-263`): ✅ fixed (`938c375cc8` / `v26.2: 60d1d1448d`) — added optional `"blocktemplatesignkey"`, marked `"kernel"`/`"blocktemplate"`/`"blocktemplatefees"` optional, replaced `"?"` descriptions.
   - `[x]` `staking` (`src/wallet/rpc/staking.cpp:133`): ✅ fixed (`ace367505f` / `v26.2: 0f136c141c`) — added optional `STR` `"error"` field.
-- `[ ]` **Double disk read in `getblock(..., verbosity=0)` (`v28.4` only):** `src/rpc/blockchain.cpp:800-810` reads the block via `GetRawBlockChecked()`, throws `block_data` away, and reads it from disk a second time (bytes are identical). Return `HexStr(block_data)` directly.
+- `[ ]` **Double disk read in `getblock(..., verbosity=0)` (`v28.4` only):** `src/rpc/blockchain.cpp:800-810` reads the block via `GetRawBlockChecked()`, throws `block_data` away, and reads it from disk a second time (`WriteBlockToDisk()` writes `TX_WITH_WITNESS(block)` without `SER_POSMARKER`, so bytes are identical). Replace with `return HexStr(block_data);` (matches upstream `bitcoin-core-284:767-769`).
 - `[x]` **Missing `.isNull()` checks on optional RPC params (`v28.4` & `v26.2`):** ✅ fixed (`ff215018cc` / `v26.2: 88615d79af`) — guarded `burn`/`burnwallet` (`spend.cpp:199, 263, 276`) and `staking`/`reservebalance`/`checkkernel` (`rpc/staking.cpp:146, 203-222, 282`) so explicit JSON `null` and skipped `-named` args behave as omitted. *(Note: `walletpassphrase` was fixed in H1.)*
 - `[x]` **Address-type inconsistency (`v28.4` & `v26.2`):** ✅ fixed (`4cfd28e6db` / `v26.2: ccd49b1247`) — removed `P2SH_SEGWIT` rejection in `getnewaddress()` so RPCs match Bitcoin Core & Peercoin while Qt Receive still hides `P2SH_SEGWIT`; in `v26.2`, also rejected `BECH32M` in `getrawchangeaddress()` to match `getnewaddress()` (Taproot requires `v28.4.x`); updated `test/functional/wallet_descriptor.py` in both trees.
 - `[~]` **Small CLI / init leftovers (`v28.4` & `v26.2`):**
   - `[x]` `-minstakingamount` & `-reservebalance` help text (`src/wallet/init.cpp:100-101` / `v26.2:97-98`): ✅ fixed (`e3cb34a722` / `v26.2: b9b5e254fa`) — formatted with `FormatMoney(...)` and `CURRENCY_UNIT`.
   - `[x]` `src/wallet/wallet.cpp:3293, 3296` (`v26.2:3133, 3136`): ✅ fixed (`026d99fed7` / `v26.2: 4c0c912ed4`) — read from passed-in `args` instead of `gArgs`.
   - `[x]` `staking(true)` when `!node::CanStake()` (`src/wallet/rpc/staking.cpp:148-158` / `v26.2:131-141`): ✅ fixed (`a72cd208ef` / `v26.2: 5e1694a436`) — returns `"error"` instead of falling through into `StopStake()`.
-  - `[ ]` Dead `CalculatePercentilesByWeight` / `do_feerate_percentiles` in `src/rpc/blockchain.cpp:1714, 1831-1837`.
+  - `[-]` `CalculatePercentilesByWeight` / `do_feerate_percentiles` (`src/rpc/blockchain.cpp:1714, 1832-1838`): **WontFix / Correction** — `CalculatePercentilesByWeight()` is **not** dead (declared in `src/rpc/blockchain.h:48` and called 4× by `src/test/rpc_tests.cpp`; deleting it breaks the unit test build). Only the `do_feerate_percentiles` local bool is unused (harmless).
   - `[x]` Dead CLI conversion entries (`fee_rate`, `conf_target`, `replaceable`) in `src/rpc/client.cpp:135, 153-157`: ✅ fixed (`59f87281e5` / `v26.2: 2afa275384`; `feeRate` is active and kept).
-  - `[ ]` Dead `enforce_BIP94` checks in `src/validation.cpp:4065` and `src/node/miner.cpp:75`.
+  - `[-]` `enforce_BIP94` checks (`src/validation.cpp:4065`, `src/node/miner.cpp:75`): **WontFix / Upstream parity** — standard Bitcoin Core 28.4 Testnet4 flag set to `false` in `chainparams.cpp`; keep to avoid future rebase conflicts.
   - `[x]` `RebaseAudit` `7c` (`-txversion` uncaught `std::stoi` in `src/rpc/rawtransaction_util.cpp:146` & `src/wallet/spend.cpp:987` / `v26.2:131, 948`): ✅ fixed (`f5733ec7f8` / `v26.2: 9bb5386a9f`) — switched both sites to `gArgs.GetIntArg("-txversion", CTransaction::CURRENT_VERSION)`.
   - `[x]` `RebaseAudit` `7d` (`-checkmempool` `CTxMemPool::check()` `nBlockTime` in `src/txmempool.{h,cpp}` & `src/validation.cpp`): ✅ fixed in working tree (both `v28.4` & `v26.2`, pending commit) — added optional `int64_t nBlockTime = 0` and passed `max(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())` from `validation.cpp`.
 
