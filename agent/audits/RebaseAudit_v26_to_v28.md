@@ -1,11 +1,11 @@
 # Two-Way Rebase Audit Report (`v26.2.1` ↔ `v28.4.2` ↔ `bitcoin-core-284`)
 
-**Date:** 2026-12-09 (cross-verified 2026-12-10)  
+**Date:** 2026-12-09 *(cross-verified 2026-12-10, updated 2026-12-14)*  
 **Scope:** All 146 post-rebase commits in `blackcoin-more-262` (`6868f13734..HEAD`), pre-rebase Blackcoin customizations across `src/`, and upstream Bitcoin Core v27/v28 changes in `bitcoin-core-284` vs `blackcoin-more-284`.  
 **Already Fixed Earlier (Excluded):** SLIP-44 `/10h` restoration in `src/wallet/walletutil.cpp`, `FutureDrift` header move, compact-block high-S fallback, `SCRIPT_VERIFY_DERKEY` removal, `TRUC` zero-fee removal in `PreChecks`, `search-interval` guard, and `combineAlt` in `src/wallet/staking.cpp`.
 
 > [!IMPORTANT]
-> **Overall Verdict:** Core PoS/PoW block validation, `CDiskBlockIndex` persistence, `txindex` / `coinstatsindex` / `blockfilterindex`, BIP324 v2 P2P transport, compact block coinstake prefill, `AbandonOrphanedCoinstakes`, and 1P1C `GetMinFee` enforcement are **intact**. All **1 CRITICAL**, **4 HIGH**, and **12 MEDIUM** items are now **fixed**; **6/7 LOW** fixed (**1 LOW** remaining: `7a–7e`).
+> **Overall Verdict:** Core PoS/PoW block validation, `CDiskBlockIndex` persistence, `txindex` / `coinstatsindex` / `blockfilterindex`, BIP324 v2 P2P transport, compact block coinstake prefill, `AbandonOrphanedCoinstakes`, and 1P1C `GetMinFee` enforcement are **intact**. All **1 CRITICAL**, **4 HIGH**, **12 MEDIUM**, and **6/7 LOW** items plus **`7a`–`7d`** and 2/5 of **`7e`** are now **fixed**; only **3 cosmetic `7e` `RPCResult` help-schema entries** remain open.
 
 ---
 
@@ -69,31 +69,22 @@
 4. ✅ FIXED — **`[V28-CLASH]` Onion port CLI help mismatch:** Updated `-bind` (`+ 3`) and `-port` (`x+3`) help text in `src/init.cpp:528, 561` to match runtime `default_bind_port + 3` (`src/init.cpp:1854`).
 5. ✅ FIXED — **`[V28-CLASH]` Dead `enforce_BIP94` branch in `pow.cpp`:** Removed Testnet4-only `if (params.enforce_BIP94)` branch from `CalculateNextTargetRequired()` (`src/pow.cpp:75-76`), matching `v26.2`.
 6. ✅ FIXED — **`[V28-CLASH]` Unsigned `mtx.version >= 2` in `SignTransaction()`:** Cast `static_cast<int32_t>(mtx.version) >= 2` in `src/script/sign.cpp:823` to match `src/primitives/transaction.h` and `v26.2`.
-7. **`[PARTIAL/BUG]` Minor wallet/mempool/RPC issues (expanded):**
-   - **7a. High `-paytxfee` warning silently does nothing** (`src/wallet/wallet.cpp:3242-3244`)
-     - *What's wrong:* `warnings.push_back(...)` was accidentally deleted, leaving a floating `_("This is the transaction fee you will pay if you send a transaction.");` expression whose return value is discarded.
-     - *Impact:* Someone accidentally setting `-paytxfee=1` gets **no** startup warning.
-     - *Fix:* Restore `warnings.push_back(AmountHighWarn("-paytxfee") + Untranslated(" ") + _("..."));`.
-   - **7b. Negative `-donatetodevfund` wraps around to `95%` instead of `0%`** (`src/wallet/wallet.cpp:3295-3301`)
-     - *What's wrong:* `args.GetIntArg(...)` (signed `int64_t`) is stored into `unsigned int` *before* checking `<= 0`, so `-1` wraps to `4294967295` (`UINT_MAX`) and `std::min(..., MAX_DONATION_PERCENTAGE)` clamps it to `95%`.
-     - *Impact:* Passing `-donatetodevfund=-1` silently donates **95%** of every stake reward instead of `0%`.
-     - *Fix:* Store into `int64_t` first, clamp `<= 0` → `MIN_DONATION_PERCENTAGE`, then clamp to `MAX_DONATION_PERCENTAGE`.
-   - **7c. Malformed `-txversion` throws an uncaught `std::stoi` exception** (`src/rpc/rawtransaction_util.cpp:146`)
-     - *What's wrong:* Calls `std::stoi(gArgs.GetArg("-txversion", ...))` directly without catching exceptions.
-     - *Impact:* A non-numeric `-txversion=abc` in `blackmore.conf` throws a raw C++ `std::invalid_argument` / `std::out_of_range` when calling `createrawtransaction`, `send`, or `sendall`.
-     - *Fix:* Use `gArgs.GetIntArg("-txversion", CTransaction::CURRENT_VERSION)`.
-   - **7d. `-checkmempool` omits `nBlockTime` in `Consensus::CheckTxInputs()`** (`src/txmempool.cpp:745`)
-     - *What's wrong:* Normal mempool acceptance (`PreChecks`) passes `nMempoolBlockTime = std::max(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())`, whereas `CTxMemPool::check()` passes default `nBlockTime = 0` (wall clock only).
-     - *Impact:* Only affects nodes running `-checkmempool` (debug/regtest): a v2 tx spending an unconfirmed v1 parent whose timestamp is a few seconds ahead of wall clock (valid within `+15s` `FutureDrift`) can trip `assert(Consensus::CheckTxInputs(...))`.
-     - *Fix:* Pass the same `std::max(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())` block time into `Consensus::CheckTxInputs()`.
-   - **7e. `RPCResult` help-schema mismatches**
-     - *What's wrong:*
-       - `src/rpc/mempool.cpp:276`: declares `bip125-replaceable` as required, but `entryToJSON()` commented it out (no RBF).
-       - `src/rpc/rawtransaction.cpp:106`: declares `"time"` as required, but unconfirmed v2 txs omit `"time"` (should be `/*optional=*/true`).
-       - `src/rpc/blockchain.cpp:454`: `getdifficulty` declares `NUM`, but returns an object `{"proof-of-work": ..., "proof-of-stake": ...}`.
-       - `src/rpc/blockchain.cpp:710-733`: `getblock`/`getblockheader` docs omit Blackcoin's `"flags"`, `"modifier"`, and `"signature"`.
-       - `src/wallet/rpc/staking.cpp:34-43`: `getstakinginfo` doc declares `"errors"` (not returned) and omits `"blocks"`, `"currentblockweight"`, `"currentblocktx"`, `"chain"`, and `"warnings"` (returned).
-     - *Impact:* No runtime crash on release builds; only breaks automated RPC schema validation in debug/functional tests and makes `blackmore-cli help <cmd>` inaccurate.
+7. **`[PARTIAL/BUG]` Minor wallet/mempool/RPC issues (`7a`–`7d` ✅ FIXED; `7e` partially fixed):**
+   - **7a. ✅ FIXED (`e8fca16732` / `v26.2: 5f429057bf`) — High `-paytxfee` warning silently did nothing** (`src/wallet/wallet.cpp:3245-3248`)
+     - Restored `warnings.push_back(AmountHighWarn("-paytxfee") + Untranslated(" ") + _("..."));` (also tracked as **M7** in `DeepInvestigator.md`).
+   - **7b. ✅ FIXED (`db3ad45d23` / `v26.2: e5edc29375`) — Negative `-donatetodevfund` wrapped around to `95%`** (`src/wallet/wallet.cpp:3298-3302`)
+     - Parsed into `int64_t` and clamped via `std::clamp<int64_t>(donation_percentage, MIN_DONATION_PERCENTAGE, MAX_DONATION_PERCENTAGE)` before casting to `unsigned int` (also tracked as **M1** in `DeepInvestigator.md`).
+   - **7c. ✅ FIXED (`f5733ec7f8` / `v26.2: 9bb5386a9f`) — Malformed `-txversion` threw uncaught `std::stoi`** (`src/rpc/rawtransaction_util.cpp:146`, `src/wallet/spend.cpp:987`)
+     - Replaced `std::stoi(gArgs.GetArg("-txversion", ...))` with `gArgs.GetIntArg("-txversion", CTransaction::CURRENT_VERSION)` in both files across `v28.4` and `v26.2`.
+   - **7d. ✅ FIXED (`3d7d132deb` / `v26.2: 2be5385ba1`) — `-checkmempool` omitted `nBlockTime` in `Consensus::CheckTxInputs()`** (`src/txmempool.{h,cpp}`, `src/validation.cpp`)
+     - Added optional `int64_t nBlockTime = 0` to `CTxMemPool::check()` and passed `std::max(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())` from `validation.cpp` in both `v28.4` and `v26.2`.
+   - **7e. `RPCResult` help-schema mismatches (2/5 ✅ FIXED; 3/5 open):**
+     - `[ ]` `src/rpc/mempool.cpp:276`: declares `bip125-replaceable` as required, but `entryToJSON()` commented it out (no RBF).
+     - `[ ]` `src/rpc/rawtransaction.cpp:106`: declares `"time"` as required, but unconfirmed v2 txs omit `"time"` (should be `/*optional=*/true`).
+     - `[x]` ✅ FIXED (`be48036532` / `v26.2: 61981cfc73`) — `src/rpc/blockchain.cpp:456-461`: `getdifficulty` now declares `OBJ` with `proof-of-work` & `proof-of-stake`.
+     - `[ ]` `src/rpc/blockchain.cpp:574-592, 721-743`: `getblock` (`v28.4` & `v26.2`) / `getblockheader` (`v28.4` only) docs omit Blackcoin's `"flags"`, `"modifier"`, and optional `"signature"`.
+     - `[x]` ✅ FIXED (`fc8cf4af09` / `v26.2: 9d6e7b14e7`) — `src/wallet/rpc/staking.cpp:34-55`: `getstakinginfo` schema aligned with runtime output.
+     - *Impact:* No runtime crash on release builds; only affects `-rpcdoccheck=1` / functional tests and `blackmore-cli help <cmd>`.
 
 ---
 

@@ -984,7 +984,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
 
     FastRandomContext rng_fast;
     CMutableTransaction txNew; // The resulting transaction that we make
-    txNew.version = std::stoi(gArgs.GetArg("-txversion", std::to_string(CTransaction::CURRENT_VERSION)));
+    txNew.version = static_cast<uint32_t>(gArgs.GetIntArg("-txversion", CTransaction::CURRENT_VERSION));
 
     if (coin_control.m_version) {
         txNew.version = coin_control.m_version.value();

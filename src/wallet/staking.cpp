@@ -11,6 +11,8 @@
 #include <wallet/staking.h>
 #include <node/miner.h>
 
+#include <mutex>
+
 namespace wallet {
 
 static int64_t GetStakeCombineThreshold() { return 250 * COIN; }
@@ -50,8 +52,11 @@ void StopStake(CWallet& wallet) {
             wallet.m_enabled_staking = false;
     }
     else {
-        wallet.m_stop_staking_thread = true;
-        wallet.m_enabled_staking = false;
+        {
+            std::lock_guard<std::mutex> lock(wallet.cv_block_mutex);
+            wallet.m_stop_staking_thread = true;
+            wallet.m_enabled_staking = false;
+        }
         wallet.cv_new_block.notify_one();
         StakeCoins(wallet, false);
         wallet.threadStakeMinerGroup = 0;
