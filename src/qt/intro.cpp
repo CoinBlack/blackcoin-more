@@ -112,11 +112,17 @@ void FreespaceChecker::check()
 Intro::Intro(QWidget *parent, int64_t blockchain_size_gb) :
     QDialog(parent, GUIUtil::dialog_flags),
     ui(new Ui::Intro),
-    m_blockchain_size_gb(blockchain_size_gb)
+    m_blockchain_size_gb(blockchain_size_gb),
+    m_required_space_gb(blockchain_size_gb)
 {
     ui->setupUi(this);
     ui->welcomeLabel->setText(ui->welcomeLabel->text().arg(PACKAGE_NAME));
     ui->storageLabel->setText(ui->storageLabel->text().arg(PACKAGE_NAME));
+    ui->sizeWarningLabel->setText(
+        tr("%1 will download and store a copy of the Blackcoin block chain.").arg(PACKAGE_NAME) + " " +
+        tr("At least %1 GB of data will be stored in this directory, and it will grow over time.").arg(m_required_space_gb) + " " +
+        tr("The wallet will also be stored in this directory.")
+    );
 
     ui->lblExplanation1->setText(ui->lblExplanation1->text()
         .arg(PACKAGE_NAME)
@@ -125,6 +131,7 @@ Intro::Intro(QWidget *parent, int64_t blockchain_size_gb) :
         .arg(tr("Blackcoin"))
     );
     ui->lblExplanation2->setText(ui->lblExplanation2->text().arg(PACKAGE_NAME));
+    this->adjustSize();
 
     startThread();
 }
