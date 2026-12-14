@@ -1,5 +1,23 @@
 # Changelog
 
+## v28.4.2-pre_20261214 (2026-12-14)
+- **Wallet & staking:**
+  - Fixed `StopStake()` condition-variable lost-wakeup race by updating stop flags under `cv_block_mutex` before notifying and joining, and checked `IsStakeClosing()` before consuming pending `m_new_block_arrived` notifications in `SleepStaker()`
+  - Fixed multi-wallet and RPC staking data races: made `IncrementExtraNonce()`'s `hashPrevBlock` `thread_local`, guarded `reservebalance` under `cs_wallet` (throwing `JSONRPCError(RPC_INVALID_PARAMETER)` on invalid inputs), and converted `m_last_coin_stake_search_interval` to `std::atomic<int64_t>`
+  - Fixed negative `-donatetodevfund` values wrapping to `MAX_DONATION_PERCENTAGE` (95%) via `std::clamp<int64_t>`, restored the dropped `-paytxfee` high-fee startup warning, read `-minstakingamount` and `-reservebalance` from passed-in `args` instead of `gArgs`, and formatted their CLI help defaults with `FormatMoney()`
+  - Replaced uncaught `std::stoi` on `-txversion` with `gArgs.GetIntArg("-txversion", CTransaction::CURRENT_VERSION)` in `ConstructTransaction()` and `CreateTransactionInternal()`
+- **RPC:**
+  - Validated `checkkernel` inputs once via `ParseHashV` + non-negative `vout` check and capped `pwallet->stakeCache` growth at `10,000` entries; made `optimizeutxoset()` fail fast with `RPC_INVALID_PARAMETER` when no output fits after fees; and returned `"error"` in `staking(true)` when node-level staking is disabled instead of calling `StopStake()`
+  - Added `.isNull()` guards on optional parameters in `burn`, `burnwallet`, `staking`, `reservebalance`, and `checkkernel` so explicit JSON `null` and skipped `-named` arguments behave as omitted
+  - Allowed `p2sh-segwit` in `getnewaddress` for consistency with `getrawchangeaddress`, `createwalletdescriptor`, and `-addresstype` (keeping `P2SH_SEGWIT` hidden in the Qt Receive dialog) and restored `p2sh-segwit` checks in `test/functional/wallet_descriptor.py`
+  - Aligned `RPCResult` help schemas with runtime output for `getdifficulty`, `getdeploymentinfo` (`timeout`), `getstakinginfo`, `checkkernel` (`blocktemplatesignkey` & optional fields), and `staking` (optional `error`)
+- **Validation & mempool:**
+  - Added an optional `nBlockTime` parameter to `CTxMemPool::check()` and passed the next-block timestamp (`max(tip->GetBlockTime() + 1, now)`) from `validation.cpp`, aligning `-checkmempool` / regtest consistency checks with `MemPoolAccept`
+- **Qt:**
+  - Restored `if (!relock)` staking-only restoration in `WalletModel::UnlockContext::~UnlockContext()` so staking-only wallets do not remain fully unlocked after `requestUnlock()` flows
+  - Initialized `Intro::m_required_space_gb` from `blockchain_size_gb` and populated `sizeWarningLabel` in the Welcome dialog
+  - Hid `reserveBalance` and `donationPercentage` controls in `OptionsDialog` when `-disablewallet` is active
+
 ## v28.4.2-pre_20261213 (2026-12-13)
 - **Wallet & RPC:**
   - Enforced staking-only unlock inside `CWallet::FillPSBT()` (blocking `send` / `sendall` / `walletprocesspsbt` from signing on a staking-only wallet), moved `m_wallet_unlock_staking_only` updates inside `CWallet::Unlock()` under `cs_wallet` (closing the `walletpassphrase` race and handling `null` third args), locked `cs_wallet` before `EnsureWalletIsUnlocked()` in `listdescriptors`, gated `newkeypool` on `EnsureWalletIsUnlocked()` with return-value checking, and masked stale `unlocked_staking_only` in `getwalletinfo` when locked
