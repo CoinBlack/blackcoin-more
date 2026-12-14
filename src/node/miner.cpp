@@ -631,8 +631,11 @@ bool SleepStaker(CWallet *pwallet, uint64_t milliseconds) {
 
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
 
-    // Check flag BEFORE waiting to prevent race where notification arrives
-    // between checking IsStakeClosing() and calling wait_until()
+    // Check closing first so StopStake() exits immediately even if a new-block
+    // notification is pending, then check m_new_block_arrived before waiting.
+    if (pwallet->IsStakeClosing()) {
+        return false;
+    }
     if (pwallet->m_new_block_arrived.exchange(false)) {
         return true;
     }
@@ -642,6 +645,9 @@ bool SleepStaker(CWallet *pwallet, uint64_t milliseconds) {
             return false;
 
         auto result = pwallet->cv_new_block.wait_until(lock, deadline);
+
+        if (pwallet->IsStakeClosing())
+            return false;
 
         if (result == std::cv_status::no_timeout) {
             if (pwallet->m_new_block_arrived.exchange(false)) {
