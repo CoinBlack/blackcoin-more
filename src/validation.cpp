@@ -3119,7 +3119,12 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
         // any disconnected transactions back to the mempool.
         MaybeUpdateMempoolForReorg(disconnectpool, true);
     }
-    if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
+    if (m_mempool) {
+        const CBlockIndex* const tip = this->m_chain.Tip();
+        const int64_t nMempoolBlockTime = tip ? std::max<int64_t>(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())
+                                              : GetAdjustedTimeSeconds();
+        m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1, nMempoolBlockTime);
+    }
 
     CheckForkWarningConditions();
 
@@ -4482,7 +4487,10 @@ MempoolAcceptResult ChainstateManager::ProcessTransaction(const CTransactionRef&
         return MempoolAcceptResult::Failure(state);
     }
     auto result = AcceptToMemoryPool(active_chainstate, tx, GetTime(), /*bypass_limits=*/ false, test_accept);
-    active_chainstate.GetMempool()->check(active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1);
+    const CBlockIndex* const tip = active_chainstate.m_chain.Tip();
+    const int64_t nMempoolBlockTime = tip ? std::max<int64_t>(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())
+                                          : GetAdjustedTimeSeconds();
+    active_chainstate.GetMempool()->check(active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1, nMempoolBlockTime);
     return result;
 }
 
