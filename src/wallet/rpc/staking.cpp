@@ -143,7 +143,7 @@ static RPCHelpMan staking()
     if (!pwallet) return NullUniValue;
 
     std::string error = "";
-    if (request.params.size() > 0)
+    if (request.params.size() > 0 && !request.params[0].isNull())
     {
         if (request.params[0].get_bool() && node::CanStake())
         {
@@ -200,12 +200,12 @@ static RPCHelpMan reservebalance()
 
     LOCK(pwallet->cs_wallet);
 
-    if (request.params.size() > 0)
+    if (request.params.size() > 0 && !request.params[0].isNull())
     {
         bool fReserve = request.params[0].get_bool();
         if (fReserve)
         {
-            if (request.params.size() == 1)
+            if (request.params.size() == 1 || request.params[1].isNull())
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "must provide amount to reserve balance.");
             int64_t nAmount = AmountFromValue(request.params[1]);
             nAmount = (nAmount / CENT) * CENT;  // round to cent
@@ -215,7 +215,7 @@ static RPCHelpMan reservebalance()
         }
         else
         {
-            if (request.params.size() > 1)
+            if (request.params.size() > 1 && !request.params[1].isNull())
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "cannot specify amount to turn off reserve.");
             pwallet->m_reserve_balance = 0;
         }
@@ -280,7 +280,7 @@ static RPCHelpMan checkkernel()
     Chainstate& active_chainstate = chainman.ActiveChainstate();
 
     UniValue inputs = request.params[0].get_array();
-    bool fCreateBlockTemplate = request.params.size() > 1 ? request.params[1].get_bool() : false;
+    bool fCreateBlockTemplate = (request.params.size() > 1 && !request.params[1].isNull()) ? request.params[1].get_bool() : false;
 
     if (!Params().IsTestChain()) {
         if (pwallet->chain().getNodeCount(ConnectionDirection::Both) == 0) {
