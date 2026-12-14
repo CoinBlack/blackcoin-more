@@ -220,7 +220,7 @@ RPCHelpMan burn()
 
     LOCK(pwallet->cs_wallet);
 
-    if (request.params.size() > 1) {
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
         std::vector<unsigned char> data;
         if (request.params[1].get_str().size() > 0){
             data = ParseHexV(request.params[1], "data");
@@ -267,7 +267,7 @@ RPCHelpMan burnwallet()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return NullUniValue;
 
-    if (request.params.size() > 0) {
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
         std::vector<unsigned char> data;
         if (request.params[0].get_str().size() > 0){
             data = ParseHexV(request.params[0], "data");
@@ -280,7 +280,7 @@ RPCHelpMan burnwallet()
     }
 
     bool fForce = false;
-    if (request.params.size() > 1)
+    if (request.params.size() > 1 && !request.params[1].isNull())
         fForce = request.params[1].get_bool();
 
     EnsureWalletIsUnlocked(*pwallet);
