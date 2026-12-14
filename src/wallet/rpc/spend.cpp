@@ -380,6 +380,9 @@ RPCHelpMan optimizeutxoset()
 
     coin_control.destChange = dest;
     CAmount amount = AmountFromValue(request.params[1]);
+    if (amount <= 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid amount: must be greater than 0");
+    }
 
     std::vector<CRecipient> recipients;
     const bool transmit{request.params[2].isNull() ? false : request.params[2].get_bool()};
@@ -434,6 +437,9 @@ RPCHelpMan optimizeutxoset()
     int nBytesPerOut = tx_sizes.vsize - nBytes;
 
     CAmount fee = GetMinFee(nBytes + (unsigned int)(remaining / amount) * nBytesPerOut, GetAdjustedTimeSeconds());
+    if (remaining <= fee || remaining - fee <= amount) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Amount too large for the selected coins; no output could be created");
+    }
     while (remaining > amount + fee) {
         recipients.push_back(recipient);
         remaining -= amount;
