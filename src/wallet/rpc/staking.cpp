@@ -284,28 +284,15 @@ static RPCHelpMan checkkernel()
     int64_t nTime = GetAdjustedTimeSeconds();
     nTime &= ~Params().GetConsensus().nStakeTimestampMask;
 
-    bool fStakeCache = gArgs.GetBoolArg("-stakecache", node::DEFAULT_STAKE_CACHE);
-    if (fStakeCache) {
-        for (unsigned int idx = 0; idx < inputs.size(); idx++) {
-            const UniValue& o = inputs[idx].get_obj();
-            const UniValue& txid_v = o.find_value("txid");
-            if (!txid_v.isStr()) continue;
-            const UniValue& vout_v = o.find_value("vout");
-            if (!vout_v.isNum()) continue;
-            COutPoint cInput(Txid::FromUint256(uint256S(txid_v.get_str())), vout_v.getInt<int>());
-            CacheKernel(pwallet->stakeCache, cInput, pindexPrev, active_chainstate.CoinsTip());
-        }
-    } // blackcoin: stakecache
-
+    std::vector<COutPoint> parsed_inputs;
+    parsed_inputs.reserve(inputs.size());
     for (unsigned int idx = 0; idx < inputs.size(); idx++) {
         const UniValue& o = inputs[idx].get_obj();
 
         const UniValue& txid_v = o.find_value("txid");
         if (!txid_v.isStr())
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, missing txid key");
-        string txid = txid_v.get_str();
-        if (!IsHex(txid))
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected hex txid");
+        const Txid txid = Txid::FromUint256(ParseHashV(txid_v, "txid"));
 
         const UniValue& vout_v = o.find_value("vout");
         if (!vout_v.isNum())
@@ -314,7 +301,22 @@ static RPCHelpMan checkkernel()
         if (nOutput < 0)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, vout must be positive");
 
-        COutPoint cInput(Txid::FromUint256(uint256S(txid)), nOutput);
+        parsed_inputs.emplace_back(txid, static_cast<uint32_t>(nOutput));
+    }
+
+    constexpr size_t MAX_STAKE_CACHE_ENTRIES = 10000;
+    bool fStakeCache = gArgs.GetBoolArg("-stakecache", node::DEFAULT_STAKE_CACHE);
+    if (fStakeCache) {
+        if (pwallet->stakeCache.size() >= MAX_STAKE_CACHE_ENTRIES) {
+            pwallet->stakeCache.clear();
+        }
+        for (const COutPoint& cInput : parsed_inputs) {
+            if (pwallet->stakeCache.size() >= MAX_STAKE_CACHE_ENTRIES) break;
+            CacheKernel(pwallet->stakeCache, cInput, pindexPrev, active_chainstate.CoinsTip());
+        }
+    } // blackcoin: stakecache
+
+    for (const COutPoint& cInput : parsed_inputs) {
         if (fStakeCache ? CheckKernel(pindexPrev, nBits, nTime, cInput, active_chainstate.CoinsTip(), pwallet->stakeCache)
                         : CheckKernel(pindexPrev, nBits, nTime, cInput, active_chainstate.CoinsTip()))
         {
