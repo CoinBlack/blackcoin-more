@@ -546,6 +546,12 @@ WalletModel::UnlockContext::~UnlockContext()
     {
         wallet->setWalletLocked(true);
     }
+
+    if(!relock)
+    {
+        wallet->setWalletUnlockStakingOnly(stakingOnly);
+        wallet->updateStatus();
+    }
 }
 
 void WalletModel::displayAddress(std::string sAddress) const
