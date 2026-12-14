@@ -128,15 +128,17 @@ static RPCHelpMan staking()
     std::string error = "";
     if (request.params.size() > 0 && !request.params[0].isNull())
     {
-        if (request.params[0].get_bool() && node::CanStake())
+        if (request.params[0].get_bool())
         {
-            if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+            if (!node::CanStake()) {
+                error = "Staking is disabled for this node";
+            } else if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
                 error = "The wallet can't contain any private keys";
             } else if (pwallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
                 error = "The wallet is blank";
-            }
-            if (!pwallet->m_enabled_staking)
+            } else if (!pwallet->m_enabled_staking) {
                 StartStake(*pwallet);
+            }
         }
         else {
             StopStake(*pwallet);
