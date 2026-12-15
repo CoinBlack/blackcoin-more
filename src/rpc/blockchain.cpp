@@ -800,13 +800,7 @@ static RPCHelpMan getblock()
     const std::vector<uint8_t> block_data{GetRawBlockChecked(chainman.m_blockman, *pblockindex)};
 
     if (verbosity <= 0) {
-        CBlock block;
-        if (!chainman.m_blockman.ReadBlockFromDisk(block, *pblockindex)) {
-            throw JSONRPCError(RPC_MISC_ERROR, "Can't read block from disk");
-        }
-        CDataStream ssBlock(SER_NETWORK);
-        ssBlock << TX_WITH_WITNESS(block);
-        return HexStr(ssBlock);
+        return HexStr(block_data);
     }
 
     CDataStream block_stream{block_data, SER_NETWORK};
