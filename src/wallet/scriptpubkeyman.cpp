@@ -2471,14 +2471,17 @@ bool DescriptorScriptPubKeyMan::SignTransaction(CMutableTransaction& tx, const s
 {
     std::unique_ptr<FlatSigningProvider> keys = std::make_unique<FlatSigningProvider>();
     for (const auto& coin_pair : coins) {
-        std::unique_ptr<FlatSigningProvider> coin_keys;
-        // handle pubkeys gracefully
-        std::vector<valtype> vSolutions;
-        TxoutType whichType = Solver(coin_pair.second.out.scriptPubKey, vSolutions);
-        if (whichType == TxoutType::PUBKEY)
-            coin_keys = GetSigningProvider(GetScriptForDestination(PKHash(CPubKey(vSolutions[0]))), true);
-        else
-            coin_keys = GetSigningProvider(coin_pair.second.out.scriptPubKey, true);
+        std::unique_ptr<FlatSigningProvider> coin_keys = GetSigningProvider(coin_pair.second.out.scriptPubKey, true);
+        if (!coin_keys) {
+            // handle pubkeys gracefully for pkh(...) descriptors
+            std::vector<valtype> vSolutions;
+            if (Solver(coin_pair.second.out.scriptPubKey, vSolutions) == TxoutType::PUBKEY && !vSolutions.empty()) {
+                CPubKey pubkey(vSolutions[0]);
+                if (pubkey.IsValid()) {
+                    coin_keys = GetSigningProvider(GetScriptForDestination(PKHash(pubkey)), true);
+                }
+            }
+        }
         if (!coin_keys) {
             continue;
         }
@@ -2542,6 +2545,16 @@ TransactionError DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTransaction&
 
         std::unique_ptr<FlatSigningProvider> keys = std::make_unique<FlatSigningProvider>();
         std::unique_ptr<FlatSigningProvider> script_keys = GetSigningProvider(script, /*include_private=*/sign);
+        if (!script_keys) {
+            // Blackcoin: fall back to P2PKH for P2PK outputs owned via pkh(...) descriptors
+            std::vector<valtype> vSolutions;
+            if (Solver(script, vSolutions) == TxoutType::PUBKEY && !vSolutions.empty()) {
+                CPubKey pubkey(vSolutions[0]);
+                if (pubkey.IsValid()) {
+                    script_keys = GetSigningProvider(GetScriptForDestination(PKHash(pubkey)), /*include_private=*/sign);
+                }
+            }
+        }
         if (script_keys) {
             keys->Merge(std::move(*script_keys));
         } else {

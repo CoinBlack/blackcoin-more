@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 class ArgsManager;
 struct bilingual_str;
@@ -163,6 +164,9 @@ public:
 
     /** Return path to main database file for logs and error messages. */
     virtual std::string Filename() = 0;
+
+    /** Return paths to all database created files */
+    virtual std::vector<fs::path> Files() = 0;
 
     virtual std::string Format() = 0;
 

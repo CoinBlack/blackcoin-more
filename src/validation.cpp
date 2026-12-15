@@ -2324,8 +2324,8 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // in multiple threads). Preallocate the vector size so a new allocation
     // doesn't invalidate pointers into the vector, and keep txsdata in scope
     // for as long as `control`.
-    CCheckQueueControl<CScriptCheck> control(fScriptChecks && parallel_script_checks ? &scriptcheckqueue : nullptr);
     std::vector<PrecomputedTransactionData> txsdata(block.vtx.size());
+    CCheckQueueControl<CScriptCheck> control(fScriptChecks && parallel_script_checks ? &scriptcheckqueue : nullptr);
 
     std::vector<int> prevheights;
     CAmount nFees = 0;
@@ -2478,11 +2478,15 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<SecondsDouble>(time_verify),
              Ticks<MillisecondsDouble>(time_verify) / num_blocks_total);
 
-    // Set proof-of-stake hash modifier
-    pindex->nStakeModifier = ComputeStakeModifier(pindex->pprev, block.IsProofOfStake() ? block.vtx[1]->vin[0].prevout.hash : block.GetHash());
-
     if (fJustCheck)
         return true;
+
+    // Set proof-of-stake hash modifier
+    const uint256 new_modifier = ComputeStakeModifier(pindex->pprev, block.IsProofOfStake() ? block.vtx[1]->vin[0].prevout.hash : block.GetHash());
+    if (pindex->nStakeModifier != new_modifier) {
+        pindex->nStakeModifier = new_modifier;
+        m_blockman.m_dirty_blockindex.insert(pindex);
+    }
 
     if (!m_blockman.WriteUndoDataForBlock(blockundo, state, *pindex)) {
         return false;
@@ -3115,7 +3119,12 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
         // any disconnected transactions back to the mempool.
         MaybeUpdateMempoolForReorg(disconnectpool, true);
     }
-    if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
+    if (m_mempool) {
+        const CBlockIndex* const tip = this->m_chain.Tip();
+        const int64_t nMempoolBlockTime = tip ? std::max<int64_t>(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())
+                                              : GetAdjustedTimeSeconds();
+        m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1, nMempoolBlockTime);
+    }
 
     CheckForkWarningConditions();
 
@@ -3770,8 +3779,11 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
         if (block.vtx[i]->IsCoinBase())
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-multiple", "more than one coinbase");
 
-    // Check coinbase timestamp
-    if (block.GetBlockTime() > FutureDrift(chainstate, block.vtx[0]->nTime ? (int64_t)block.vtx[0]->nTime : block.GetBlockTime()))
+    // Check coinbase timestamp (v1 coinbase only; v2+ txs have no serialized nTime)
+    const int64_t nCoinbaseTime = (static_cast<int32_t>(block.vtx[0]->nVersion) < 2 && block.vtx[0]->nTime)
+        ? (int64_t)block.vtx[0]->nTime
+        : block.GetBlockTime();
+    if (block.GetBlockTime() > FutureDrift(chainstate, nCoinbaseTime))
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-time", "coinbase timestamp is too early");
 
     // Check coinstake timestamp
@@ -4256,7 +4268,6 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
     {
         LOCK(cs_main);
         bool bFirst = true;
-        bool fInstantBan = false;
         for (size_t i = 0; i < headers.size(); ++i) {
             const CBlockHeader& header = headers[i];
 
@@ -4265,10 +4276,6 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             CheckBlockIndex();
 
             if (!accepted) {
-                // if we have seen a duplicate stake in this header list previously, then ban immediately
-                if (fInstantBan) {
-                    state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, state.GetRejectReason(), "instant ban, due to duplicate header in the chain");
-                }
                 return false;
             }
             if (ppindex) {
@@ -4480,7 +4487,10 @@ MempoolAcceptResult ChainstateManager::ProcessTransaction(const CTransactionRef&
         return MempoolAcceptResult::Failure(state);
     }
     auto result = AcceptToMemoryPool(active_chainstate, tx, GetTime(), /*bypass_limits=*/ false, test_accept);
-    active_chainstate.GetMempool()->check(active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1);
+    const CBlockIndex* const tip = active_chainstate.m_chain.Tip();
+    const int64_t nMempoolBlockTime = tip ? std::max<int64_t>(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())
+                                          : GetAdjustedTimeSeconds();
+    active_chainstate.GetMempool()->check(active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1, nMempoolBlockTime);
     return result;
 }
 

@@ -34,6 +34,7 @@ enum class TransactionError {
     EXTERNAL_SIGNER_NOT_FOUND,
     EXTERNAL_SIGNER_FAILED,
     INVALID_PACKAGE,
+    WALLET_UNLOCK_STAKING_ONLY,
 };
 
 bilingual_str TransactionErrorString(const TransactionError error);

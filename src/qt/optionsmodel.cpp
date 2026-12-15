@@ -30,7 +30,7 @@
 
 #include <univalue.h>
 
-#include <util/moneystr.h> // for FormatMoney()
+#include <util/moneystr.h> // for FormatMoney(), ParseMoney()
 
 const char *DEFAULT_GUI_PROXY_HOST = "127.0.0.1";
 
@@ -360,7 +360,7 @@ QVariant OptionsModel::getOption(OptionID option, const std::string& suffix) con
 
 #ifdef ENABLE_WALLET
     case ReserveBalance:
-        return QString::fromStdString(SettingToString(setting(), FormatMoney(wallet::DEFAULT_RESERVE_BALANCE)));
+        return qlonglong(ParseMoney(SettingToString(setting(), FormatMoney(wallet::DEFAULT_RESERVE_BALANCE))).value_or(wallet::DEFAULT_RESERVE_BALANCE));
     case DonationPercentage:
         return qlonglong(SettingToInt(setting(), wallet::DEFAULT_DONATION_PERCENTAGE));
     case SpendZeroConfChange:
@@ -498,7 +498,7 @@ bool OptionsModel::setOption(OptionID option, const QVariant& value, const std::
 #ifdef ENABLE_WALLET
     case ReserveBalance:
         if (changed()) {
-            update(value.toString().toStdString());
+            update(FormatMoney(value.toLongLong()));
             setRestartRequired(true);
         }
         break;
@@ -655,8 +655,7 @@ void OptionsModel::checkAndMigrate()
                 setOption(ProxyIPTor, parsed.ip);
                 setOption(ProxyPortTor, parsed.port);
             } else if (option == ReserveBalance) {
-                std::string balance = FormatMoney(value.toLongLong());
-                setOption(ReserveBalance, QString::fromStdString(balance));
+                setOption(ReserveBalance, qlonglong(value.toLongLong()));
             } else {
                 setOption(option, value);
             }

@@ -4,6 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test Migrating a wallet from legacy to descriptor."""
 
+import os
 import random
 import shutil
 import struct
@@ -15,6 +16,7 @@ from test_framework.address import (
     key_to_p2wpkh,
 )
 from test_framework.bdb import BTREE_MAGIC
+from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.descriptors import descsum_create
 from test_framework.key import ECPubKey
 from test_framework.test_framework import BitcoinTestFramework
@@ -430,12 +432,20 @@ class WalletMigrationTest(BitcoinTestFramework):
         desc = descsum_create("pk(" + addr_info["pubkey"] + ")")
 
         self.nodes[0].generatetodescriptor(1, desc, invalid_call=False)
+        sink = get_generate_key().p2pkh_addr
+        self.generatetoaddress(self.nodes[0], COINBASE_MATURITY, sink)
 
         bals = wallet.getbalances()
 
         wallet.migratewallet()
 
         assert_equal(bals, wallet.getbalances())
+
+        # Spend the migrated P2PK coinbase to guard the combo(...) path
+        res = wallet.sendall([sink])
+        assert_equal(res["complete"], True)
+        assert res["txid"] in self.nodes[0].getrawmempool()
+        self.generatetoaddress(self.nodes[0], 1, sink)
 
     def test_encrypted(self):
         self.log.info("Test migration of an encrypted wallet")
@@ -509,6 +519,42 @@ class WalletMigrationTest(BitcoinTestFramework):
         wallet.gettransaction(txid)
 
         assert_equal(bals, wallet.getbalances())
+
+    def test_default_wallet_failure(self):
+        self.log.info("Test failure during unnamed (default) wallet migration")
+        master_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+        wallet = self.create_legacy_wallet("", blank=True)
+        wallet.importaddress(master_wallet.getnewaddress(address_type="legacy"))
+
+        # Create wallet directory with the watch-only name and a wallet file.
+        # Because the wallet dir exists, this will cause migration to fail.
+        watch_only_dir = self.nodes[0].wallets_path / "_watchonly"
+        os.mkdir(watch_only_dir)
+        shutil.copyfile(self.nodes[0].wallets_path / "wallet.dat", watch_only_dir / "wallet.dat")
+
+        mocked_time = int(time.time())
+        self.nodes[0].setmocktime(mocked_time)
+        assert_raises_rpc_error(-4, "Wallet file creation failed", self.nodes[0].migratewallet, "")
+        self.nodes[0].setmocktime(0)
+
+        # Verify the /wallets/ path exists
+        assert self.nodes[0].wallets_path.exists()
+        # Check backup file exists
+        backup_path = self.nodes[0].wallets_path / f"-{mocked_time}.legacy.bak"
+        assert backup_path.exists()
+        # Verify the original unnamed wallet was restored
+        assert (self.nodes[0].wallets_path / "wallet.dat").exists()
+        # And verify it is still a BDB wallet
+        with open(self.nodes[0].wallets_path / "wallet.dat", "rb") as f:
+            data = f.read(16)
+            _, _, magic = struct.unpack("QII", data)
+            assert_equal(magic, BTREE_MAGIC)
+
+        # Test cleanup: clear default wallet and dummy watch-only dir for next test
+        wallet.unloadwallet()
+        os.remove(self.nodes[0].wallets_path / "wallet.dat")
+        os.remove(backup_path)
+        shutil.rmtree(watch_only_dir)
 
     def test_default_wallet(self):
         self.log.info("Test migration of the wallet named as the empty string")
@@ -890,6 +936,7 @@ class WalletMigrationTest(BitcoinTestFramework):
         self.test_encrypted()
         self.test_unloaded()
         self.test_unloaded_by_path()
+        self.test_default_wallet_failure()
         self.test_default_wallet()
         self.test_direct_file()
         self.test_addressbook()

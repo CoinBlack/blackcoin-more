@@ -41,6 +41,8 @@ bilingual_str TransactionErrorString(const TransactionError err)
             return Untranslated("External signer failed to sign");
         case TransactionError::INVALID_PACKAGE:
             return Untranslated("Transaction rejected due to invalid package");
+        case TransactionError::WALLET_UNLOCK_STAKING_ONLY:
+            return Untranslated("Wallet is unlocked for staking only");
         // no default case, so the compiler can warn about missing cases
     }
     assert(false);

@@ -31,13 +31,17 @@ static RPCHelpMan getstakinginfo()
                     {
                         {RPCResult::Type::BOOL, "enabled", "'true' if staking is enabled"},
                         {RPCResult::Type::BOOL, "staking", "'true' if wallet is currently staking"},
-                        {RPCResult::Type::STR, "errors", "error messages"},
+                        {RPCResult::Type::NUM, "blocks", "The current block"},
+                        {RPCResult::Type::NUM, "currentblockweight", /*optional=*/true, "The block weight of the last assembled block (only present if a block was ever assembled)"},
+                        {RPCResult::Type::NUM, "currentblocktx", /*optional=*/true, "The number of block transactions of the last assembled block (only present if a block was ever assembled)"},
                         {RPCResult::Type::NUM, "pooledtx", "The size of the mempool"},
                         {RPCResult::Type::NUM, "difficulty", "The current difficulty"},
                         {RPCResult::Type::NUM, "search-interval", "The staker search interval"},
                         {RPCResult::Type::NUM, "weight", "The staker weight"},
                         {RPCResult::Type::NUM, "netstakeweight", "Network stake weight"},
                         {RPCResult::Type::NUM, "expectedtime", "Expected time to earn reward"},
+                        {RPCResult::Type::STR, "chain", "current network name (main, test, signet, regtest)"},
+                        {RPCResult::Type::STR, "warnings", "any network and blockchain warnings"},
                     }
                 },
                 RPCExamples{
@@ -56,7 +60,7 @@ static RPCHelpMan getstakinginfo()
     {
         LOCK(pwallet->cs_wallet);
         nWeight = pwallet->GetStakeWeight();
-        lastCoinStakeSearchInterval = pwallet->m_enabled_staking ? pwallet->m_last_coin_stake_search_interval : 0;
+        lastCoinStakeSearchInterval = pwallet->m_enabled_staking ? pwallet->m_last_coin_stake_search_interval.load() : 0;
     }
 
     const CTxMemPool& mempool = pwallet->chain().mempool();
@@ -109,6 +113,7 @@ static RPCHelpMan staking()
                 RPCResult::Type::OBJ, "", "",
                 {
                     {RPCResult::Type::BOOL, "staking", "if staking is active or not. false: inactive, true: active"},
+                    {RPCResult::Type::STR, "error", /*optional=*/true, "Error message if staking could not be enabled"},
                 }
             },
             RPCExamples{
@@ -121,17 +126,19 @@ static RPCHelpMan staking()
     if (!pwallet) return NullUniValue;
 
     std::string error = "";
-    if (request.params.size() > 0)
+    if (request.params.size() > 0 && !request.params[0].isNull())
     {
-        if (request.params[0].get_bool() && node::CanStake())
+        if (request.params[0].get_bool())
         {
-            if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+            if (!node::CanStake()) {
+                error = "Staking is disabled for this node";
+            } else if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
                 error = "The wallet can't contain any private keys";
             } else if (pwallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
                 error = "The wallet is blank";
-            }
-            if (!pwallet->m_enabled_staking)
+            } else if (!pwallet->m_enabled_staking) {
                 StartStake(*pwallet);
+            }
         }
         else {
             StopStake(*pwallet);
@@ -176,23 +183,25 @@ static RPCHelpMan reservebalance()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return NullUniValue;
 
-    if (request.params.size() > 0)
+    LOCK(pwallet->cs_wallet);
+
+    if (request.params.size() > 0 && !request.params[0].isNull())
     {
         bool fReserve = request.params[0].get_bool();
         if (fReserve)
         {
-            if (request.params.size() == 1)
-                throw std::runtime_error("must provide amount to reserve balance.\n");
+            if (request.params.size() == 1 || request.params[1].isNull())
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "must provide amount to reserve balance.");
             int64_t nAmount = AmountFromValue(request.params[1]);
             nAmount = (nAmount / CENT) * CENT;  // round to cent
             if (nAmount < 0)
-                throw std::runtime_error("amount cannot be negative.\n");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "amount cannot be negative.");
             pwallet->m_reserve_balance = nAmount;
         }
         else
         {
-            if (request.params.size() > 1)
-                throw std::runtime_error("cannot specify amount to turn off reserve.\n");
+            if (request.params.size() > 1 && !request.params[1].isNull())
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "cannot specify amount to turn off reserve.");
             pwallet->m_reserve_balance = 0;
         }
     }
@@ -226,15 +235,16 @@ static RPCHelpMan checkkernel()
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
                     {
-                        {RPCResult::Type::BOOL, "found", "?"},
-                        {RPCResult::Type::OBJ, "kernel", "",
+                        {RPCResult::Type::BOOL, "found", "Whether a valid staking kernel was found"},
+                        {RPCResult::Type::OBJ, "kernel", /*optional=*/true, "The winning kernel (only present if found is true)",
                             {
                                 {RPCResult::Type::STR_HEX, "txid", "The transaction hash in hex"},
-                                {RPCResult::Type::NUM, "vout", "?"},
-                                {RPCResult::Type::NUM, "time", "?"},
+                                {RPCResult::Type::NUM, "vout", "The output index"},
+                                {RPCResult::Type::NUM_TIME, "time", "The kernel timestamp"},
                             }},
-                        {RPCResult::Type::STR_HEX, "blocktemplate", "?"},
-                        {RPCResult::Type::NUM, "blocktemplatefees", "?"},
+                        {RPCResult::Type::STR_HEX, "blocktemplate", /*optional=*/true, "Hex-encoded block template (only present if found and createblocktemplate are true)"},
+                        {RPCResult::Type::NUM, "blocktemplatefees", /*optional=*/true, "Total fees in satoshis for the block template (only present if found and createblocktemplate are true)"},
+                        {RPCResult::Type::STR_HEX, "blocktemplatesignkey", /*optional=*/true, "Hex-encoded public key for signing the block template (only present if found and createblocktemplate are true)"},
                     },
                 },
                 RPCExamples{
@@ -253,7 +263,7 @@ static RPCHelpMan checkkernel()
     Chainstate& active_chainstate = chainman.ActiveChainstate();
 
     UniValue inputs = request.params[0].get_array();
-    bool fCreateBlockTemplate = request.params.size() > 1 ? request.params[1].get_bool() : false;
+    bool fCreateBlockTemplate = (request.params.size() > 1 && !request.params[1].isNull()) ? request.params[1].get_bool() : false;
 
     if (!Params().IsTestChain()) {
         if (pwallet->chain().getNodeCount(ConnectionDirection::Both) == 0) {

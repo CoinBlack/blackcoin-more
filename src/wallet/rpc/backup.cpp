@@ -1685,11 +1685,10 @@ RPCHelpMan listdescriptors()
     }
 
     const bool priv = !request.params[0].isNull() && request.params[0].get_bool();
+    LOCK(wallet->cs_wallet);
     if (priv) {
         EnsureWalletIsUnlocked(*wallet);
     }
-
-    LOCK(wallet->cs_wallet);
 
     const auto active_spk_mans = wallet->GetActiveScriptPubKeyMans();
 

@@ -43,6 +43,7 @@ OptionsDialog::OptionsDialog(QWidget* parent, bool enableWallet)
     ui->databaseCache->setMaximum(nMaxDbCache);
     ui->threadsScriptVerif->setMinimum(-GetNumCores());
     ui->threadsScriptVerif->setMaximum(MAX_SCRIPTCHECK_THREADS);
+    ui->reserveBalance->SetMaxValue(9999999999LL * COIN); // match ParseMoney 10-digit whole-part limit
     ui->donationPercentage->setMinimum(wallet::MIN_DONATION_PERCENTAGE);
     ui->donationPercentage->setMaximum(wallet::MAX_DONATION_PERCENTAGE);
 
@@ -80,11 +81,15 @@ OptionsDialog::OptionsDialog(QWidget* parent, bool enableWallet)
     ui->verticalLayout_Main->removeItem(ui->horizontalSpacer_0_Main);
 #endif
 
-    /* remove Wallet tab and 3rd party-URL textbox in case of -disablewallet */
+    /* remove Wallet tab, 3rd party-URL textbox, and staking controls in case of -disablewallet */
     if (!enableWallet) {
         ui->tabWidget->removeTab(ui->tabWidget->indexOf(ui->tabWallet));
         ui->thirdPartyTxUrlsLabel->setVisible(false);
         ui->thirdPartyTxUrls->setVisible(false);
+        ui->reserveBalanceLabel->setVisible(false);
+        ui->reserveBalance->setVisible(false);
+        ui->donationPercentageLabel->setVisible(false);
+        ui->donationPercentage->setVisible(false);
     }
 
 #ifdef ENABLE_EXTERNAL_SIGNER

@@ -497,8 +497,8 @@ public:
         maxSize(0),
         maxAvg(0)
     {
-        maxSize = gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE);
-        maxAvg = gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG);
+        maxSize = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE)));
+        maxAvg = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG)));
     }
 
     bool addHeaders(const CBlockIndex *pindexFirst, const CBlockIndex *pindexLast)
@@ -1257,8 +1257,10 @@ static constexpr size_t MAX_SERVICE_HEADERS_ENTRIES = 1024;
 static constexpr std::chrono::seconds SERVICE_HEADERS_TTL = 1h;
 
 CNodeHeaders& PeerManagerImpl::ServiceHeaders(const CService& address) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-    unsigned short port =
-            gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) ? 0 : address.GetPort();
+    // Never ignore port for local addresses (e.g. inbound Tor/onion peers arriving
+    // via 127.0.0.1:<ephemeral>) so distinct peers do not collapse into one bucket.
+    const bool ignore_port = gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) && !address.IsLocal();
+    unsigned short port = ignore_port ? 0 : address.GetPort();
     CService addr(address, port);
     const auto now = GetTime<std::chrono::seconds>();
 
@@ -1695,24 +1697,34 @@ bool PeerManagerImpl::ProcessNetBlockHeaders(CNode& pfrom, const std::vector<CBl
 bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock, bool force_processing, bool min_pow_checked, bool* new_block, CNode& pfrom)
 {
     PeerRef peer = GetPeerRef(pfrom.GetId());
+    bool header_known{false};
+    bool via_compact_block{false};
     {
         LOCK(cs_main);
+
+        const uint256 hash = pblock->GetHash();
+        header_known = (m_chainman.m_blockman.LookupBlockIndex(hash) != nullptr);
+        if (auto it = mapBlockSource.find(hash); it != mapBlockSource.end()) {
+            via_compact_block = !it->second.second;
+        }
 
         // Check that header nFlags matches the block's PoS/PoW transaction structure
         const bool header_claims_pos = (pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) != 0;
         if (header_claims_pos != pblock->IsProofOfStake()) {
-            if (peer) Misbehaving(*peer, 100, "Block nFlags mismatch with PoS/PoW transaction structure");
+            if (peer && !via_compact_block) Misbehaving(*peer, 100, "Block nFlags mismatch with PoS/PoW transaction structure");
             return error("%s: block nFlags PoS marker mismatch", __func__);
         }
     }
 
-    // Process the header before processing the block
-    const CBlockIndex *pindex = nullptr;
-    BlockValidationState state;
-    if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
-        if (state.IsInvalid()) {
-            MaybePunishNodeForBlock(pfrom.GetId(), state, false, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
-            return error("%s: invalid header received", __func__);
+    // Process the header before processing the block (only if not already indexed via HEADERS/CMPCTBLOCK)
+    if (!header_known) {
+        const CBlockIndex *pindex = nullptr;
+        BlockValidationState state;
+        if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
+            if (state.IsInvalid()) {
+                MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
+                return error("%s: invalid header received", __func__);
+            }
         }
     }
 
@@ -1728,7 +1740,7 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
             int64_t deltaTime = pblock->GetBlockTime() - pcheckpoint->nTime;
             if (deltaTime < 0)
             {
-                if (peer) Misbehaving(*peer, 1, "Block with timestamp before last checkpoint");
+                if (peer && !via_compact_block) Misbehaving(*peer, 1, "Block with timestamp before last checkpoint");
                 return error("%s: block with timestamp before last checkpoint", __func__);
             }
         }
@@ -1736,7 +1748,7 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
         // Check if block signature is canonical
         if (!CheckCanonicalBlockSignature(pblock)) 
         {
-            if (peer) Misbehaving(*peer, 100, "Bad block signature encoding");
+            if (peer && !via_compact_block) Misbehaving(*peer, 100, "Bad block signature encoding");
             return error("%s: bad block signature encoding", __func__);
         }
     }
@@ -5320,6 +5332,7 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode& pnode, Peer& peer)
         LogPrint(BCLog::NET, "Warning: disconnecting but not discouraging %s peer %d!\n",
                  pnode.m_inbound_onion ? "inbound onion" : "local", peer.m_id);
         pnode.fDisconnect = true;
+        WITH_LOCK(cs_main, m_service_headers.erase(pnode.addr));
         return true;
     }
 
