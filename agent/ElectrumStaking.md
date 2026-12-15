@@ -159,7 +159,47 @@ Add just **2 lightweight methods** on ElectrumX (plus existing `blockchain.heade
 
 ---
 
-## 6. Operational Notes & Tradeoffs
+## 6. Mempool Inclusion Strategy
+
+A light client has no UTXO set and cannot validate mempool transactions on its own. Instead, **`blackmored` validates mempool transactions once per update and ElectrumX caches the ready-to-include transaction list in RAM** for all connected clients:
+
+1. **Shared cached template on ElectrumX:**
+   - Updated on each new block (and periodically / on mempool change) via one `blackmored` call, caching `{ height, nVersion, next_nBits, nStakeModifier, mempool_txs[], total_fees }`.
+   - `blackmored` handles all filtering: valid inputs/fees, `v1 tx.nTime <= next_slot`, and `12,000` weight units of coinstake headroom.
+   - Because Blackcoin blocks typically contain only a small number of transactions, this cached payload is only a few KB and can even be pre-pushed to subscribed stakers before the 16s boundary.
+2. **Client block assembly with mempool txs:**
+   - Append `mempool_txs[]` as `vtx[2..]`, compute the SegWit witness commitment in `vtx[0]` over all `vtx[0..N]`, pay `principal + 1.5 BLK + total_fees` in `vtx[1]`, recompute `hashMerkleRoot`, sign `vchBlockSig`, and submit.
+3. **Avoid empty-block-only staking:**
+   - Although empty PoS blocks (`vtx[0]` + `vtx[1]` only, `nFees = 0`) are valid, light stakers should **default to ElectrumX's cached mempool template** so they confirm user transactions and collect fees, falling back to an empty block **only** if template fetch times out or `submitblock` rejects a stale mempool tx.
+
+---
+
+## 7. Latency & Orphan-Stake Analysis
+
+Light clients add client ↔ ElectrumX network round-trip time (RTT) compared to a local full node:
+
+| Step | Local Full Node (`blackmored`) | Light Client ↔ ElectrumX |
+|---|---|---|
+| Wake + kernel search | `+50ms` + `~0.1ms` | `+10–50ms` + `~1ms` |
+| Fetch mempool template | `~0.8ms` (local RAM) | `0ms` *(pre-pushed)* or `+30–100ms` *(1 RTT)* |
+| Sign coinstake + block | `~0.5ms` | `~2–5ms` |
+| Submit + P2P broadcast | `~44ms` | `+30–100ms` *(1 RTT)* + `~5ms` |
+| **Total wake → P2P** | **~95ms** | **~80–150ms (pre-pushed) / ~150–250ms (on-demand)** |
+
+### Expected orphan impact
+- Orphans occur only when **two stakers win the exact same 16-second slot** (~22% of winning slots at 64s average block spacing).
+- On the ~78% of winning slots with a single winner, `+100–200ms` latency causes **zero** orphans.
+- On the ~22% same-slot ties, a `+100–200ms` slower light client loses more ties than a 50/50 local full node (~5–10% higher orphan rate on a normal broadband link; noticeably higher on high-latency mobile/Tor links >500ms RTT).
+
+### Mitigations to keep orphans near full-node levels
+1. **Pre-push the small mempool template** from ElectrumX ahead of each 16s boundary (eliminates 1 full RTT, saving ~50–100ms).
+2. **Wake cleanly at `+10ms`** into the 16s slot (NTP-synced clock) instead of `+50ms`.
+3. **Parallel `submit_block` to 2–3 ElectrumX servers** (`submitblock` is idempotent — faster global P2P fan-out and protection against any single slow server).
+4. **Short timeout fallback (`~300ms`):** if fetching a fresh template stalls, immediately submit an empty block rather than missing the 16s slot.
+
+---
+
+## 8. Operational Notes & Tradeoffs
 
 - **Online + unlocked requirement:** Just like a full-node wallet, Electrum must stay open with the staking key unlocked in memory to sign within the 16-second window.
 - **Coinstake maturity:** Newly staked outputs are locked for `nCoinbaseMaturity` confirmations (500 blocks) before they can be spent or staked again.
