@@ -9,7 +9,7 @@
 - Guarded `nStakeModifier` persistence on `!fJustCheck` and marked `pindex` dirty on change; removed dead `fInstantBan` variable
 - Moved `FutureDrift` header check to `ContextualCheckBlockHeader()` (`BLOCK_TIME_FUTURE`), null-guarded `AutoSelectSyncCheckpoint()` / `CheckSyncCheckpoint()`, and switched `AutoSelectSyncCheckpoint()` to use `nMaxReorganizationDepth`
 - Included `SCRIPT_VERIFY_TAPROOT` in `STANDARD_SCRIPT_VERIFY_FLAGS`, removed dead `SCRIPT_VERIFY_DERKEY` and `MAX_STANDARD_WITNESS_SIZE` cap, and enforced `TX_FEE_PER_KB` floor parity with `DEFAULT_MIN_RELAY_TX_FEE`
-- Updated mainnet (`6,132,000`) and testnet (`3,056,000`) checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData`
+- Updated hardened checkpoints for mainnet (`6,132,000`, locking nodes onto the Protocol V3.2 chain) and testnet (`3,056,000`), along with `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData`
 - Passed next-block time to `CTxMemPool::check()` from `validation.cpp`
 
 ### P2P & Networking
