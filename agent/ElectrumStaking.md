@@ -28,18 +28,19 @@ This document has two parts:
 | Stake timestamp granularity | `16 s` (`nStakeTimestampMask = 0xf`) | `src/kernel/chainparams.cpp` |
 | Maturity (coinbase, coinstake, and stake inputs) | `500` blocks mainnet, `10` testnet | `nCoinbaseMaturity` |
 | Max reorg depth | `500` blocks | `nMaxReorganizationDepth` |
-| Minimum relay/protocol fee | `100,000 sat/kvB`, minimum `10,000 sat` for txs ≤ 100 bytes | `src/validation.h`, `src/consensus/tx_verify.cpp` |
+| Minimum relay/protocol fee | `100,000 sat/kvB` (`0.001 BLK/kvB`), minimum `10,000 sat` (`0.0001 BLK`) per tx | `src/validation.h`, `src/consensus/tx_verify.cpp` |
 | SegWit | Active since height `5,805,000` | checkpoints |
 | `OP_RETURN` SignKey staking | Active since height `5,930,110` | checkpoints |
 | Taproot | **Locked in** at height `6,150,000`; activates at **`6,165,000`** (BIP9 bit 2, 15,000-block window, 80% threshold) | `src/kernel/chainparams.cpp`, live `getdeploymentinfo` |
-| Public ElectrumX servers | `electrum1.blackcoin.nl` t10001/s10002, `electrum2…` t20001/s20002, `electrum3…` t30001/s30002 | `electrumx-blk` `coins.py` |
+| Public ElectrumX servers | `electrum1.blackcoin.nl` t10001/s10002, `electrum2…` t20001/s20002, `electrum3…` t30001/s30002 (testnet: t10011/s10012, t20011/s20012, t30011/s30012); Electrum protocol up to **1.6** | `electrumx-blk` `coins.py` |
 
 > [!IMPORTANT]
 > **Blackcoin header time rule:** since Protocol V2, `GetMedianTimePast()` returns the **previous block's own timestamp**, not an 11-block median (`src/chain.h:312-316`). Any rule that says "greater than MTP" means "greater than the tip block's `nTime`".
 
 ### Extended-key note (Coinomi ↔ Electrum-BLK)
-- `blackcoin-more` descriptors and Coinomi use the standard `xpub` prefix for every path (`m/44'/10'/0'`, `m/84'/10'/0'`, `m/86'/10'/0'`).
-- Electrum-BLK uses SLIP-132 prefixes (`zpub` for P2WPKH, `ypub` for P2SH-P2WPKH). Same keys, different encoding. Convert prefixes when importing between wallets.
+- `blackcoin-more` descriptors and Coinomi use the standard `xpub` prefix for every path (`m/44'/10'/0'`, `m/49'/10'/0'`, `m/84'/10'/0'`, `m/86'/10'/0'`).
+- Electrum-BLK uses SLIP-132 prefixes (`zpub`/`Zpub` for native SegWit `p2wpkh`/`p2wsh`, `ypub`/`Ypub` for wrapped SegWit `p2wpkh-p2sh`/`p2wsh-p2sh`, `xpub` for legacy; testnet `vpub`/`Vpub`, `upub`/`Upub`, `tpub`). Same keys, different encoding. Convert prefixes when importing between wallets.
+- Electrum-BLK allows both native SegWit (`p2wpkh`, default) and wrapped SegWit (`p2wpkh-p2sh` / `p2wsh-p2sh`) for normal wallets; only the four single-key types below are staked by `blackcoin-more`.
 
 ### Address types and staking
 
@@ -65,9 +66,11 @@ version < 2 (v1):  [version:4][nTime:4][ (0x00 0x01 if witness) ][vin][vout][ (w
 version >= 2 (v2): [version:4]          [ (0x00 0x01 if witness) ][vin][vout][ (witness) ][nLockTime:4]
 ```
 
-- `nTime` exists **only** in v1 transactions and sits **before** the SegWit marker/flag.
-- The version check is signed (`(int32_t)version < 2`).
-- `electrumx-blk` (`DeserializerBlackcoinSegWit`) and Electrum-BLK (`transaction.py`) already implement this.
+- `nTime` exists **only** in v1 transactions, is an **unsigned** `uint32` (LE), and sits **before** the SegWit marker/flag.
+- The version check is **signed** (`(int32_t)version < 2`).
+- **Sighash rule:** for v1 transactions (`(int32_t)version < 2`), `nTime` is also serialized immediately after `nVersion` inside **both** the legacy (`SigVersion::BASE`) and BIP143 SegWit v0 (`SigVersion::WITNESS_V0`) sighash preimages. For v2+ transactions (`version >= 2`), `nTime` is omitted from both.
+- **Fee floor:** `blackcoin-more` enforces a minimum relay/protocol fee of `100,000 sat/kvB` and at least `10,000 sat` per transaction; light clients should clamp full-tx fee estimates to `>= 10,000 sat` (Electrum-BLK enforces `MIN_TX_FEE = 10,000` on full-tx estimates while keeping per-byte feerate calculations linear for coin selection).
+- `electrumx-blk` (`DeserializerBlackcoinSegWit`) and Electrum-BLK (`transaction.py` + `script_interpreter.py`) implement these serialization, sighash, and fee rules.
 
 ### 2.2 Recognising a staking reward
 
@@ -104,17 +107,20 @@ Why this formula and not "1.5 BLK":
 
 The client needs the parent transactions of the user's inputs to know input values. Electrum-style wallets already fetch these.
 
+> [!NOTE]
+> **Coinstake fee display:** because `sum(vout) > sum(vin)` for a coinstake, a naive `inputs − outputs` fee calculation produces a **negative** fee. Light clients should treat a coinstake's fee as `None` / `0` and display the positive net delta as the staking reward (Electrum-BLK does this in `wallet.py`).
+
 ### 2.4 Maturity
 
 - **Protocol rule:** a coinbase or coinstake output can be spent once it has **500 confirmations** (`src/consensus/tx_verify.cpp:196`, `nSpendHeight − coin.nHeight ≥ 500`, with `nSpendHeight = tip + 1`).
 - The `blackcoin-more` wallet is one block more conservative (`nCoinbaseMaturity + 1`, `src/wallet/wallet.cpp:3557`).
-- UI recommendation: show coinstake outputs as **Immature (n / 500)** and exclude them from the spendable balance until 500 confirmations.
+- UI recommendation: show coinstake outputs with `tx_height ≤ 0` or `< 500` confirmations as **Immature (n / 500)** and exclude them from the spendable balance until 500 confirmations.
 
 ### 2.5 Reorgs and orphaned stakes
 
-- If a tracked coinstake leaves the main chain, it is gone permanently: coinstakes are never accepted into the mempool (`src/validation.cpp:808-810`), so it can't "re-confirm" later.
+- If a tracked coinstake leaves the main chain, it is gone permanently: coinstakes are never accepted into the mempool (`src/validation.cpp:808-810`), so it can't "re-confirm" later. Never offer or attempt to broadcast/rebroadcast a coinstake transaction.
 - Remove it from running totals, or show it as **Orphaned**.
-- Reorgs deeper than 500 blocks are rejected by nodes.
+- Reorgs deeper than 500 blocks are rejected by nodes (and by `electrumx-blk` / Electrum-BLK via `REORG_LIMIT = 500` / `MAX_REORG_DEPTH = 500`).
 
 ### 2.6 Privacy for watch-only staking tracking
 
@@ -150,9 +156,15 @@ The client runs the kernel check locally (one SHA-256d over 76 bytes per mature 
         3. submit the raw block --> ElectrumX --> blackmored submitblock --> P2P
 ```
 
-What the client can already compute from 80-byte headers (Electrum-BLK `blockchain.py:747-811` does this today):
-- next PoS `nBits` (from the last two PoS headers),
+What the client can already compute from 80-byte headers (Electrum-BLK `blockchain.py:765-829` does this today):
+- next PoS `nBits` (from the last two PoS headers; on hybrid testnet, walking back past interleaved PoW blocks),
 - tip hash, height, timestamp.
+
+> [!NOTE]
+> **Header-verification subtleties for SPV clients:**
+> - **Hash algorithm:** unpack `nVersion` as **signed `int32`**: `version > 6` hashes with `SHA-256d`, while `version <= 6` hashes with `Scrypt(1024, 1, 1)` (BIP9 versions like `0x20000000` are positive `int32 > 6`).
+> - **V1 → V2 boundary (mainnet block `319,001`):** block `319,001` already has a V2 timestamp (`1407053632 > 1407053625`), but its `nBits` (`0x1d01e8de`) was calculated from pre-V2 parent `319,000` under `POS_LIMIT` (`2^236`), not `POS_LIMITV2` (`2^208`). Per-header ceiling validation must use `POS_LIMIT` (matching `HasValidProofOfWork()`), while `get_target()` enforces `POS_LIMITV2` using the **previous** block's timestamp.
+> - **2016-block chunk checkpoints:** Electrum-style clients align chunk sync to `2016`-block boundaries (`(height + 1) % 2016 == 0`); milestone checkpoints between boundaries should be verified during chunk/header connection without advancing `max_checkpoint()` mid-chunk.
 
 What it **cannot** compute from headers and must get from the server:
 - **`nStakeModifier`.** For a PoS block it is `SHA256d(coinstake.vin[0].prevout.hash || previous modifier)` (`src/pos.cpp:33-41`, `src/validation.cpp:2508`), which needs block bodies. `blackcoin-more` v28.4 exposes it as `"modifier"` in `getblockheader` (`src/rpc/blockchain.cpp:197`). v26.2 does **not** emit it, so the server node must run v28.4+.
@@ -244,7 +256,7 @@ Sources: `CheckBlock()` (`src/validation.cpp:3798-3903`), `ContextualCheckBlock(
 | `hashMerkleRoot` | standard Bitcoin merkle root over txids |
 | `nTime` | winning 16-second-aligned time |
 | `nBits` | next **PoS** target (`bad-diffbits` otherwise) |
-| `nNonce` | **`0`**: not checked by the node, but Electrum-BLK (`blockchain.py:318-326`) classifies a v7+ header as PoS **only** if `nonce == 0` |
+| `nNonce` | **`0`**: not checked by the node; on mainnet Electrum-BLK (`blockchain.py:335-343`) treats all heights `> LAST_POW_BLOCK` (`10,000`) as PoS, while on hybrid testnet (`LAST_POW_BLOCK = 0x7fffffff`) and older clients a v7+ header is classified as PoS only when `nonce == 0`, so always set `0`. |
 
 - Block hash = `SHA256d(80-byte header)` for `nVersion > 6` (`src/primitives/block.cpp:14-19`). This is the hash that gets signed.
 - `nFlags` is **not** part of the hash and **not** sent to `submitblock`.
@@ -317,7 +329,13 @@ Other notes:
 
 ## 7. Proposed ElectrumX Extension (Not Implemented Yet)
 
-`electrumx-blk` today already parses Blackcoin v1/v2 transactions and blocks, uses SHA-256d for v7+ headers, and has `REORG_LIMIT = 500`. It has **no** staking-related methods and no `submitblock` forwarding.
+`electrumx-blk` (`electrumx-blk` branch) is updated for `blackcoin-more` v28.4:
+- Parses v1/v2 + SegWit + Taproot transactions and blocks via `DeserializerBlackcoinSegWit`, uses signed `int32` version checks (`> 6` → `SHA-256d`, `<= 6` → `Scrypt`), and enforces `REORG_LIMIT = 500`.
+- Uses `BlackcoinDaemon` (custom `estimatefee` returning `ESTIMATE_FEE = 0.001` BLK/kvB and `mempool_info` handling Blackcoin's absence of `incrementalrelayfee`) and `MEMPOOL_HISTOGRAM_REFRESH_SECS = 120`.
+- Uses `BlackcoinElectrumX` capped at Electrum protocol **`1.6`** (`PROTOCOL_MAX = (1, 6)`) and `REQUIRED_DAEMON_INDEXES = ("txindex",)` because `blackcoin-more` does not implement Bitcoin Core's `txospenderindex` (required by protocol `1.7` `blockchain.transaction.get_spending`). Operators only need `-txindex=1` on `blackmored`.
+- Note on client IP bucketing: public servers `electrum1..3.blackcoin.nl` may share hosting subnets; Electrum-BLK uses `/32` (IPv4) and `/128` (IPv6) buckets in `interface.py` so clients can connect to all servers concurrently.
+
+It currently has **no** staking-related methods and no `submitblock` forwarding.
 
 Proposed minimal additions:
 
@@ -362,7 +380,7 @@ Watch-only Phase 1 tracking is unaffected by latency.
 
 | Component | Today | Gap |
 |---|---|---|
-| `blackcoin-more` v28.4 | Full staking, `getblockheader` with `modifier`, `checkkernel`, `submitblock` | No wallet-free PoS template RPC |
-| `blackcoin-more` v26.2 | Staking, `checkkernel`, `submitblock` | `getblockheader` lacks `modifier` |
-| `electrumx-blk` | Blackcoin tx/block parsing, standard Electrum protocol | No staking methods (Section 7) |
-| Electrum-BLK | Header verification incl. PoS `nBits` and 16-second mask; `Transaction.is_coinstake()` + 500-block coinstake maturity (`develop`) | No Phase 2 client-side staking (kernel search / block submission) |
+| `blackcoin-more` v28.4.x | Full staking, `getblockheader` with `modifier`, `checkkernel`, `submitblock`, `-txindex=1` sufficient for `electrumx-blk` | No wallet-free PoS template RPC; no `txospenderindex` (ElectrumX protocol `1.7`) |
+| `blackcoin-more` v26.2.x | Staking, `checkkernel`, `submitblock` | `getblockheader` lacks `modifier`; converts P2PKH stake rewards to P2PK |
+| `electrumx-blk` (`electrumx-blk` branch) | `DeserializerBlackcoinSegWit`, `BlackcoinDaemon`, `BlackcoinElectrumX` (protocol `1.6`), `txindex`-only check, signed-int32 header hashing, `REORG_LIMIT = 500`, v28.4 compatible | No staking methods (Section 7) |
+| Electrum-BLK (`develop`, Electrum 4.9.0 base) | Full header verification (PoS `nBits`, 16 s mask, V2 boundary ceiling, `MAX_REORG_DEPTH = 500`, 2016-block checkpoints through `6,148,799` mainnet / `3,074,399` testnet); v1/v2 SegWit tx & BIP143/legacy sighash; `Transaction.is_coinstake()`, 500-block maturity, `fee = None` for coinstakes, `MIN_TX_FEE = 10,000 sat`; native + wrapped SegWit; KeepKey/Trezor/Ledger aligned; Lightning/Swaps/Nostr/2FA disabled; `/32`/`/128` server bucketing | No Phase 2 client-side staking (kernel search / block submission) |
