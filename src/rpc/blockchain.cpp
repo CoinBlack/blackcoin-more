@@ -587,6 +587,8 @@ static RPCHelpMan getblockheader()
                             {RPCResult::Type::NUM, "difficulty", "The difficulty"},
                             {RPCResult::Type::STR_HEX, "chainwork", "Expected number of hashes required to produce the current chain"},
                             {RPCResult::Type::NUM, "nTx", "The number of transactions in the block"},
+                            {RPCResult::Type::STR, "flags", "Block type (\"proof-of-stake\" or \"proof-of-work\")"},
+                            {RPCResult::Type::STR_HEX, "modifier", "The stake modifier hash (in hex)"},
                             {RPCResult::Type::STR_HEX, "previousblockhash", /*optional=*/true, "The hash of the previous block (if available)"},
                             {RPCResult::Type::STR_HEX, "nextblockhash", /*optional=*/true, "The hash of the next block (if available)"},
                         }},
@@ -738,6 +740,9 @@ static RPCHelpMan getblock()
                     {RPCResult::Type::NUM, "difficulty", "The difficulty"},
                     {RPCResult::Type::STR_HEX, "chainwork", "Expected number of hashes required to produce the chain up to this block (in hex)"},
                     {RPCResult::Type::NUM, "nTx", "The number of transactions in the block"},
+                    {RPCResult::Type::STR, "flags", "Block type (\"proof-of-stake\" or \"proof-of-work\")"},
+                    {RPCResult::Type::STR_HEX, "modifier", "The stake modifier hash (in hex)"},
+                    {RPCResult::Type::STR_HEX, "signature", /*optional=*/true, "The proof-of-stake block signature (in hex, proof-of-stake blocks only)"},
                     {RPCResult::Type::STR_HEX, "previousblockhash", /*optional=*/true, "The hash of the previous block (if available)"},
                     {RPCResult::Type::STR_HEX, "nextblockhash", /*optional=*/true, "The hash of the next block (if available)"},
                 }},
@@ -800,13 +805,7 @@ static RPCHelpMan getblock()
     const std::vector<uint8_t> block_data{GetRawBlockChecked(chainman.m_blockman, *pblockindex)};
 
     if (verbosity <= 0) {
-        CBlock block;
-        if (!chainman.m_blockman.ReadBlockFromDisk(block, *pblockindex)) {
-            throw JSONRPCError(RPC_MISC_ERROR, "Can't read block from disk");
-        }
-        CDataStream ssBlock(SER_NETWORK);
-        ssBlock << TX_WITH_WITNESS(block);
-        return HexStr(ssBlock);
+        return HexStr(block_data);
     }
 
     CDataStream block_stream{block_data, SER_NETWORK};
