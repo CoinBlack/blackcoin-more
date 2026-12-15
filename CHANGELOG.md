@@ -26,7 +26,7 @@
 - **Qt:**
   - Fixed `OptionsModel` `ReserveBalance` unit conversion (resolving 10^8× inflation and spurious restart prompts), restored staking-only unlock state in `UnlockContext`, fixed 32-bit overflow in `updateStakingIcon()`, included `watch_only_stake` in Overview watch-only totals, restored watch-only/external-signer send buttons, initialized `Intro` required space warning, and hid staking options under `-disablewallet`
 - **CI & packaging:**
-  - Published multi-arch Docker images to GHCR (`ghcr.io`) alongside Docker Hub (`28.4.2`), added rolling GitHub pre-release zip uploads with `SHA256SUMS`, and restricted default workflow `GITHUB_TOKEN` permissions
+  - Updated multi-arch Docker image tags to `28.4.2` (`debian` and `minimal`) and restricted default workflow `GITHUB_TOKEN` permissions to `contents: read`
 
 ## v28.4.1 (2026-11-27)
 - **Protocol V3.2 activation:** Scheduled for **Monday, November 30, 2026 at 13:00:00 UTC** (`nProtocolV3_2Time = 1796043600`) — mandatory upgrade before activation
