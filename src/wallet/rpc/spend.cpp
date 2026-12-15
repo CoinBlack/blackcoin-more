@@ -436,6 +436,11 @@ RPCHelpMan optimizeutxoset()
     tx_sizes = CalculateMaximumSignedTxSize(CTransaction(txTmp), &wallet, &coin_control);
     int nBytesPerOut = tx_sizes.vsize - nBytes;
 
+    const int64_t max_vsize = MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR;
+    if (nBytesPerOut <= 0 || nBytes >= max_vsize || (remaining / amount) > (max_vsize - nBytes) / nBytesPerOut) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Amount is too small: resulting transaction would exceed max standard size");
+    }
+
     CAmount fee = GetMinFee(nBytes + (unsigned int)(remaining / amount) * nBytesPerOut, GetAdjustedTimeSeconds());
     if (remaining <= fee || remaining - fee <= amount) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Amount too large for the selected coins; no output could be created");
