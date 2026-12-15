@@ -21,7 +21,7 @@ This document has two parts:
 |---|---|---|
 | SLIP-44 coin type | `10` | `src/wallet/walletutil.cpp` |
 | BIP32 extended key prefixes | `xpub` `0x0488B21E` / `xprv` `0x0488ADE4` (used for all script types) | `src/kernel/chainparams.cpp` |
-| Base58 P2PKH / P2SH / WIF prefixes | `25` (`B…`) / `85` (`b…`) / `153` | `src/kernel/chainparams.cpp` |
+| Base58 P2PKH / P2SH / WIF prefixes | `25` (`B…`) / `85` (`b…`) / `153` (`P…` compressed, `6…` uncompressed) | `src/kernel/chainparams.cpp` |
 | Bech32 / Bech32m HRP | `blk` (`blk1q…` / `blk1p…`) | `src/kernel/chainparams.cpp` |
 | PoS subsidy | `1.5 BLK` (`150,000,000` sat) + fees of included txs | `GetProofOfStakeSubsidy()`, `src/validation.cpp` |
 | Target block spacing | `64 s` | `nTargetSpacing` |
@@ -31,7 +31,7 @@ This document has two parts:
 | Minimum relay/protocol fee | `100,000 sat/kvB`, minimum `10,000 sat` for txs ≤ 100 bytes | `src/validation.h`, `src/consensus/tx_verify.cpp` |
 | SegWit | Active since height `5,805,000` | checkpoints |
 | `OP_RETURN` SignKey staking | Active since height `5,930,110` | checkpoints |
-| Taproot | BIP9 signalling, bit 2, 15,000-block window, 80% threshold | `src/kernel/chainparams.cpp` |
+| Taproot | **Locked in** at height `6,150,000`; activates at **`6,165,000`** (BIP9 bit 2, 15,000-block window, 80% threshold) | `src/kernel/chainparams.cpp`, live `getdeploymentinfo` |
 | Public ElectrumX servers | `electrum1.blackcoin.nl` t10001/s10002, `electrum2…` t20001/s20002, `electrum3…` t30001/s30002 | `electrumx-blk` `coins.py` |
 
 > [!IMPORTANT]
@@ -45,11 +45,12 @@ This document has two parts:
 
 | Type | Prefix | `blackcoin-more` wallet stakes it? | Notes |
 |---|---|---|---|
-| Native SegWit P2WPKH | `blk1q…` | **Yes** | Recommended for staking addresses |
-| Legacy P2PKH | `B…` | **Yes** | |
-| Legacy P2PK | (no address) | **Yes** | Rewards are upgraded to P2PKH of the same key |
-| Taproot P2TR | `blk1p…` | **Yes** (v28.4+) | Only meaningful once Taproot is active |
-| Wrapped SegWit P2SH-P2WPKH | `b…` | **No** | Not a protocol limit: the wallet's staker only selects the four types above (`src/wallet/staking.cpp:324`) |
+| Native SegWit P2WPKH | `blk1q…` (42 chars) | **Yes** | Default (`BECH32`) and recommended for staking addresses |
+| Legacy P2PKH | `B…` | **Yes** | v28.4 keeps rewards on P2PKH. **v26.2 converts P2PKH kernels to P2PK**, so watch-only tracking of a `B…` address stops seeing those funds after they stake on v26.2 |
+| Legacy P2PK | (no address) | **Yes** | v28.4 upgrades rewards to P2PKH of the same key (`src/wallet/staking.cpp:352-355`); v26.2 keeps them P2PK |
+| Taproot P2TR | `blk1p…` (62 chars) | **Yes** (descriptor wallets) | Safe once Taproot activates at height `6,165,000`. Legacy wallets cannot generate `bech32m`; v26.2 blocks `getnewaddress "" bech32m` |
+| Wrapped SegWit P2SH-P2WPKH | `b…` | **No** | Not a protocol limit: `CreateCoinStake()` only selects the four single-key types above (`src/wallet/staking.cpp:324`). Hidden in `blackcoin-more` Qt Receive dialog |
+| Script-hash P2SH / P2WSH | `b…` / `blk1q…` (62 chars) | **No** | Not selected by `CreateCoinStake()` (`src/wallet/staking.cpp:324`). Note P2WSH shares the `blk1q…` prefix with P2WPKH (62 vs 42 chars) |
 
 ---
 
@@ -364,4 +365,4 @@ Watch-only Phase 1 tracking is unaffected by latency.
 | `blackcoin-more` v28.4 | Full staking, `getblockheader` with `modifier`, `checkkernel`, `submitblock` | No wallet-free PoS template RPC |
 | `blackcoin-more` v26.2 | Staking, `checkkernel`, `submitblock` | `getblockheader` lacks `modifier` |
 | `electrumx-blk` | Blackcoin tx/block parsing, standard Electrum protocol | No staking methods (Section 7) |
-| Electrum-BLK | Header verification incl. PoS `nBits` and 16-second mask | `Transaction.is_coinstake()` lacks the coinbase check (Section 2.2) and is not used yet, so coinstake outputs are not treated as immature in balances |
+| Electrum-BLK | Header verification incl. PoS `nBits` and 16-second mask; `Transaction.is_coinstake()` + 500-block coinstake maturity (`develop`) | No Phase 2 client-side staking (kernel search / block submission) |
