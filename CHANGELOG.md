@@ -1,5 +1,10 @@
 # Changelog
 
+## v28.4.2-pre_20261215 (2026-12-15)
+- **RPC:**
+  - Avoided redundant disk read and re-serialization in `getblock(verbosity=0)` by returning `HexStr(block_data)` directly from `GetRawBlockChecked()`
+  - Documented `flags`, `modifier`, and optional `signature` fields in `getblock` and `getblockheader` `RPCResult` help schemas
+
 ## v28.4.2-pre_20261214 (2026-12-14)
 - **Wallet & staking:**
   - Fixed `StopStake()` condition-variable lost-wakeup race by updating stop flags under `cv_block_mutex` before notifying and joining, and checked `IsStakeClosing()` before consuming pending `m_new_block_arrived` notifications in `SleepStaker()`
