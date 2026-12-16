@@ -1,6 +1,6 @@
 # Blackcoin Light-Wallet Integration & Staking Guide
 
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-16
 **Audience:** Light-wallet developers (Coinomi, Electrum-BLK, custom clients) and ElectrumX operators.
 **Reference implementation:** `blackcoin-more` v28.4.x (file references below are relative to that repository unless stated otherwise).
 
@@ -156,7 +156,7 @@ The client runs the kernel check locally (one SHA-256d over 76 bytes per mature 
         3. submit the raw block --> ElectrumX --> blackmored submitblock --> P2P
 ```
 
-What the client can already compute from 80-byte headers (Electrum-BLK `blockchain.py:765-829` does this today):
+What the client can already compute from 80-byte headers (Electrum-BLK `blockchain.py:775-914` does this today):
 - next PoS `nBits` (from the last two PoS headers; on hybrid testnet, walking back past interleaved PoW blocks),
 - tip hash, height, timestamp.
 
@@ -329,10 +329,11 @@ Other notes:
 
 ## 7. Proposed ElectrumX Extension (Not Implemented Yet)
 
-`electrumx-blk` (`electrumx-blk` branch) is updated for `blackcoin-more` v28.4:
+`electrumx-blk` (`electrumx-blk` branch, ElectrumX `2.0.1` base, Python `>= 3.12`) is updated and verified live on mainnet and testnet with `blackcoin-more` v28.4.2:
 - Parses v1/v2 + SegWit + Taproot transactions and blocks via `DeserializerBlackcoinSegWit`, uses signed `int32` version checks (`> 6` → `SHA-256d`, `<= 6` → `Scrypt`), and enforces `REORG_LIMIT = 500`.
 - Uses `BlackcoinDaemon` (custom `estimatefee` returning `ESTIMATE_FEE = 0.001` BLK/kvB and `mempool_info` handling Blackcoin's absence of `incrementalrelayfee`) and `MEMPOOL_HISTOGRAM_REFRESH_SECS = 120`.
 - Uses `BlackcoinElectrumX` capped at Electrum protocol **`1.6`** (`PROTOCOL_MAX = (1, 6)`) and `REQUIRED_DAEMON_INDEXES = ("txindex",)` because `blackcoin-more` does not implement Bitcoin Core's `txospenderindex` (required by protocol `1.7` `blockchain.transaction.get_spending`). Operators only need `-txindex=1` on `blackmored`.
+- Supports both RocksDB (`rocksdb-ng`, recommended for fresh SSD syncs) and LevelDB (`plyvel`), with `uvloop` and `orjson` extras.
 - Note on client IP bucketing: public servers `electrum1..3.blackcoin.nl` may share hosting subnets; Electrum-BLK uses `/32` (IPv4) and `/128` (IPv6) buckets in `interface.py` so clients can connect to all servers concurrently.
 
 It currently has **no** staking-related methods and no `submitblock` forwarding.
@@ -382,5 +383,5 @@ Watch-only Phase 1 tracking is unaffected by latency.
 |---|---|---|
 | `blackcoin-more` v28.4.x | Full staking, `getblockheader` with `modifier`, `checkkernel`, `submitblock`, `-txindex=1` sufficient for `electrumx-blk` | No wallet-free PoS template RPC; no `txospenderindex` (ElectrumX protocol `1.7`) |
 | `blackcoin-more` v26.2.x | Staking, `checkkernel`, `submitblock` | `getblockheader` lacks `modifier`; converts P2PKH stake rewards to P2PK |
-| `electrumx-blk` (`electrumx-blk` branch) | `DeserializerBlackcoinSegWit`, `BlackcoinDaemon`, `BlackcoinElectrumX` (protocol `1.6`), `txindex`-only check, signed-int32 header hashing, `REORG_LIMIT = 500`, v28.4 compatible | No staking methods (Section 7) |
-| Electrum-BLK (`develop`, Electrum 4.9.0 base) | Full header verification (PoS `nBits`, 16 s mask, V2 boundary ceiling, `MAX_REORG_DEPTH = 500`, 2016-block checkpoints through `6,148,799` mainnet / `3,074,399` testnet); v1/v2 SegWit tx & BIP143/legacy sighash; `Transaction.is_coinstake()`, 500-block maturity, `fee = None` for coinstakes, `MIN_TX_FEE = 10,000 sat`; native + wrapped SegWit; KeepKey/Trezor/Ledger aligned; Lightning/Swaps/Nostr/2FA disabled; `/32`/`/128` server bucketing | No Phase 2 client-side staking (kernel search / block submission) |
+| `electrumx-blk` (`electrumx-blk` branch, ElectrumX `2.0.1` base) | `DeserializerBlackcoinSegWit`, `BlackcoinDaemon`, `BlackcoinElectrumX` (protocol `1.6`), `txindex`-only check, signed-int32 header hashing, `REORG_LIMIT = 500`, Python `>= 3.12`, RocksDB/LevelDB + `uvloop`/`orjson`, verified live on mainnet & testnet with v28.4.2 | No staking methods (Section 7) |
+| Electrum-BLK (`develop`, Electrum 4.9.0 base) | Full header verification (PoS `nBits`, buffered hybrid PoW/PoS scan, 16 s mask, V2 boundary ceiling, `MAX_REORG_DEPTH = 500`, 2016-block checkpoints through `6,148,799` mainnet / `3,074,399` testnet, throttled `--full-sync` verified end-to-end on mainnet & testnet); v1/v2 SegWit tx & BIP143/legacy sighash; `Transaction.is_coinstake()`, 500-block maturity, `fee = None` for coinstakes, `MIN_TX_FEE = 10,000 sat`; native + wrapped SegWit; KeepKey/Trezor/Ledger aligned; Lightning/Swaps/Nostr/2FA disabled; `/32`/`/128` server bucketing | No Phase 2 client-side staking (kernel search / block submission) |
