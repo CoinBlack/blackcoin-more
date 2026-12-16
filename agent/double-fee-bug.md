@@ -6,7 +6,7 @@
 > - **Fixed versions:** [**`v26.2.1+`** and **`v28.4.1+`**](https://blackcoinmore.org) *(upcoming `v26.2.2` / `v28.4.2` also add a hardened V3.2 checkpoint at `6,132,000`)*.
 > - **Net unbacked inflation:** **`+24,801.26 BLK`** (~`0.038%` of supply) — `+33,878.87 BLK` minted across 7 pre-V3.2 blocks, minus `9,077.61 BLK` permanently burned by the dev-fund wallet.
 > - **Post-V3.2 split:** At block **`6,131,636`** (`2026-11-30 23:05:20 UTC`), the attacker tried again. Upgraded nodes rejected it; unupgraded nodes accepted it and split onto an invalid chain *(see [Stuck on the Wrong Chain? How to Fix Your Blackcoin More Node](https://blog.blackcoin.nl/stuck-on-the-wrong-chain-how-to-fix-your-blackcoin-more-node/))*.
-> - **Where the funds are (verified `2026-12-11`, `H=6,145,520`):** Still **100% unspent on-chain** — none have moved to an exchange (`18,972.30 BLK` on original attacker addresses + `17,117.58 BLK` on `BSUgbg...` from a Dec 3 fee-sweep of the rejected fork transactions).
+> - **Where the funds are (verified `2026-12-16`, `H=6,151,401`):** Still **100% unspent on-chain** — none have moved to an exchange (`16,208.58 BLK` on original attacker addresses + `17,117.58 BLK` on `BSUgbg...` from the Dec 3 fee-sweep + `3,360.26 BLK` on `B8BfJFYu...` from a Dec 12 high-fee tx; zero post-V3.2 inflation).
 
 ---
 
@@ -53,7 +53,7 @@ Then `ConnectBlock()` checked `nActualStakeReward <= nFees + 1.5 BLK` (`src/vali
 
 ---
 
-## 2. Mainnet Incident Timeline (6 Phases)
+## 2. Mainnet Incident Timeline (7 Phases)
 
 All heights, hashes, and amounts below were verified directly via mainnet RPC (`txindex` + `coinstatsindex`).
 
@@ -118,6 +118,17 @@ Three days after the split, both signed high-fee transactions from the rejected 
 
 ---
 
+### Phase 7 — Dec 12 Second High-Fee Transfer on V3.2 (`2026-12-12 08:04:00 UTC`)
+
+Nine days later, the same attacker address **`BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g`** spent its `3,010.86732806 BLK` change output (`37e07c67...:0` from block `6,135,278`) in transaction **`ff3ccdfe4dbc4944f46bff275f172521f7e83869d3d9a38e121e162433fac16c`**, included in valid V3.2 block **`6,146,226`** (`9f57a2dde2ab4cd06299ecf6d8f048ece151d19a8cb2c2ed31a78982e66a3542`):
+
+- **Transaction details:** Sent `247.14662910 BLK` back to `BNEUbSDg...` and paid a **`2,763.72069896 BLK`** fee.
+- **Zero inflation:** Protocol V3.2 enforced `1×` fees strictly (`reward = 2,765.22683596 BLK` = `2,763.72069896` attacker fee + `0.00613700` normal fees + `1.50` subsidy; `0.30 BLK` dev-fund output + `3,359.04661386 BLK` split into two `1,679.52 BLK` outputs from the `594.11977790 BLK` staked input).
+- **Winner (`B8BfJFYuriDS6fCWWtXdANniQbzMDnH2oD`):** A long-history address (`1,223` historical txs) that had been inactive since block `6,106,027` (~33 days earlier) and resumed staking right at block `6,146,226` (staking 6 additional blocks afterward, including restaking `e2e2d419...:2` at block `6,146,999` into two `840.37 BLK` outputs).
+- **On-chain observation:** Because `ff3ccdfe...` spends an output controlled by `BNEUbSDg...`, it is assumed to originate from the same attacker. As with `BSUgbg...`, it cannot be determined from on-chain data alone whether `B8BfJFYu...` belongs to the attacker or to an independent returning staker; its `6,146,226` outputs are tracked separately below for completeness.
+
+---
+
 ## 3. Supply Reconciliation Receipt (`H=6,112,128` → `H=6,130,971`)
 
 Across the entire `18,843`-block pre-V3.2 window (`coinstatsindex` verified; **zero inflation** after `H=6,131,097`):
@@ -132,9 +143,9 @@ Across the entire `18,843`-block pre-V3.2 window (`coinstatsindex` verified; **z
 
 ---
 
-## 4. Current Location of Funds on V3.2 (Verified `2026-12-11`, `H=6,145,520`)
+## 4. Current Location of Funds on V3.2 (Verified `2026-12-16`, `H=6,151,401`)
 
-**100% of the coins remain unspent on-chain** — none have moved to an exchange.
+**100% of the coins remain unspent on-chain** (other than one normal PoS restake of `e2e2d419...:2` onto the same address) — none have moved to an exchange.
 
 ### A. Directly Controlled Attacker UTXOs
 
@@ -143,16 +154,25 @@ Across the entire `18,843`-block pre-V3.2 window (`coinstatsindex` verified; **z
 | `BTkBpzBKX2gafuBQjaMuj5tUigAmyBBDVw` | `f7ce044ed5751566695484375f52bee8b3863939a95477ddb89eba727de415e3:1` | `6,129,368` | `13,444.86000000` | **UNSPENT** |
 | `BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g` | `5635567f803b99625958110673f2a5178e21a09054ee3a838c774feb63364beb:0` | `6,130,396` | `126.58524816` | **UNSPENT** |
 | `BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g` | `18de24c67c857d4c2c3e4c342b3efd37137e52e2e88d8964ba7e26272f08e9fa:0` | `6,135,278` | `2,389.98882171` | **UNSPENT** |
-| `BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g` | `37e07c67b18761a672be7ac4a3eca45b1e38768343ad1381ece9c0766d119c20:0` | `6,135,278` | `3,010.86732806` | **UNSPENT** |
-| **Subtotal (Direct)** | | | **`18,972.30139793`** | **UNSPENT** |
+| `BNEUbSDgDqe5pKZ8HTgdPsS675DpbMhD6g` | `ff3ccdfe4dbc4944f46bff275f172521f7e83869d3d9a38e121e162433fac16c:0` | `6,146,226` | `247.14662910` | **UNSPENT** |
+| **Subtotal (Direct)** | *(down `2,763.72069896` from `18,972.30139793` after `ff3ccdfe...` fee)* | | **`16,208.58069897`** | **UNSPENT** |
 
-### B. Block `6,135,278` Fee-Sweep Outputs (Listed for Completeness)
+### B. Block `6,135,278` Fee-Sweep Outputs (Attribution Unknown — Listed for Completeness)
 
 | Address | Outpoint (`txid:vout`) | Created At | Amount (BLK) | Status |
 | :--- | :--- | ---: | ---: | :---: |
 | `BSUgbgNJLJPuAiDcakzyPtN3wchMmBExhT` | `a3975fcb917befe5fd2f66b30257c93f5aad9f86b162815398c587430c1a66ab:1` | `6,135,278` | `8,558.79000000` | **UNSPENT** |
 | `BSUgbgNJLJPuAiDcakzyPtN3wchMmBExhT` | `a3975fcb917befe5fd2f66b30257c93f5aad9f86b162815398c587430c1a66ab:2` | `6,135,278` | `8,558.79323777` | **UNSPENT** |
-| **Subtotal (Fee-Sweep)** | *(includes `534.05` staked input + `16,582.32` attacker fees)* | | **`17,117.58323777`** | **UNSPENT** |
+| **Subtotal (`6,135,278`)** | *(includes `534.05` staked input + `16,582.32` attacker fees)* | | **`17,117.58323777`** | **UNSPENT** |
+
+### C. Block `6,146,226` Fee-Sweep Outputs (Attribution Unknown — Listed for Completeness)
+
+| Address | Outpoint (`txid:vout`) | Created At | Amount (BLK) | Status |
+| :--- | :--- | ---: | ---: | :---: |
+| `B8BfJFYuriDS6fCWWtXdANniQbzMDnH2oD` | `e2e2d419bcff67139d79692d253f3a5398ec3a10ad444cf03dc41173a3fc7c32:1` | `6,146,226` | `1,679.52000000` | **UNSPENT** |
+| `B8BfJFYuriDS6fCWWtXdANniQbzMDnH2oD` | `40291a3c12b8dc45659f09e9c7e317f8fcf52ab0f93e7b34608f742da28f0bc9:1` | `6,146,999` | `840.37000000` | **UNSPENT** |
+| `B8BfJFYuriDS6fCWWtXdANniQbzMDnH2oD` | `40291a3c12b8dc45659f09e9c7e317f8fcf52ab0f93e7b34608f742da28f0bc9:2` | `6,146,999` | `840.37405586` | **UNSPENT** |
+| **Subtotal (`6,146,226` lineage)** | *(includes `594.12` staked input + `2,763.72` attacker fee; `:2` restaked at `6,146,999`)* | | **`3,360.26405586`** | **UNSPENT** |
 
 ---
 
