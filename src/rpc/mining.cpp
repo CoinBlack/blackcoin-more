@@ -713,6 +713,8 @@ static RPCHelpMan getblocktemplate()
 
         if (!IsRPCRunning())
             throw JSONRPCError(RPC_CLIENT_NOT_CONNECTED, "Shutting down");
+        if (active_chain.Tip()->nHeight >= Params().GetConsensus().nLastPOWBlock)
+            throw JSONRPCError(RPC_MISC_ERROR, "No more PoW blocks");
         // TODO: Maybe recheck connections/IBD and (if something wrong) send an expires-immediately template to stop miners?
     }
 
