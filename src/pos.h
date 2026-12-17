@@ -28,8 +28,11 @@ using namespace std;
 uint256 ComputeStakeModifier(const CBlockIndex* pindexPrev, const uint256& kernel);
 
 struct CStakeCache{
-    CStakeCache(uint32_t blockFromTime_, CAmount amount_) : blockFromTime(blockFromTime_), amount(amount_){
+    CStakeCache(int blockFromHeight_, const uint256& blockFromHash_, uint32_t blockFromTime_, CAmount amount_)
+        : blockFromHeight(blockFromHeight_), blockFromHash(blockFromHash_), blockFromTime(blockFromTime_), amount(amount_) {
     }
+    int blockFromHeight;
+    uint256 blockFromHash;
     uint32_t blockFromTime;
     CAmount amount;
 }; // blackcoin: stakecache

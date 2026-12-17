@@ -230,8 +230,15 @@ bool CheckKernel(CBlockIndex* pindexPrev, unsigned int nBits, uint32_t nTime, co
     } else {
         // found in cache
         const CStakeCache& stake = it->second;
+        // blackcoin: verify the cached funding block is still on pindexPrev's chain;
+        // on a reorg (nullptr or hash mismatch), fall back to the live uncached check
+        // rather than returning a false negative from stale blockFromTime.
+        const CBlockIndex* blockFrom = pindexPrev->GetAncestor(stake.blockFromHeight);
+        if (!blockFrom || blockFrom->GetBlockHash() != stake.blockFromHash) {
+            return CheckKernel(pindexPrev, nBits, nTime, prevout, view);
+        }
         if (CheckStakeKernelHash(pindexPrev, nBits, stake.blockFromTime, stake.amount, prevout, nTime)) {
-            // Cache could potentially cause false positive stakes in the event of deep reorgs, so check without cache also return CheckKernel(pindexPrev, nBits, nTime, prevout, view); }
+            // Cache could potentially cause false positive stakes in the event of deep reorgs, so check without cache also.
             return CheckKernel(pindexPrev, nBits, nTime, prevout, view);
         }
     }
@@ -240,13 +247,19 @@ bool CheckKernel(CBlockIndex* pindexPrev, unsigned int nBits, uint32_t nTime, co
 
 void CacheKernel(std::map<COutPoint, CStakeCache>& cache, const COutPoint& prevout, CBlockIndex* pindexPrev, CCoinsViewCache& view)
 {
-    if (cache.find(prevout) != cache.end()) {
-        //already in cache
-        return;
+    auto it = cache.find(prevout);
+    if (it != cache.end()) {
+        // blackcoin: keep cached entry only if its funding block is still on pindexPrev's chain;
+        // otherwise erase and refresh from the live UTXO view (or leave erased if gone/immature).
+        const CBlockIndex* cachedBlock = pindexPrev->GetAncestor(it->second.blockFromHeight);
+        if (cachedBlock && cachedBlock->GetBlockHash() == it->second.blockFromHash) {
+            return;
+        }
+        cache.erase(it);
     }
 
     Coin coinPrev;
-    if (!view.GetCoin(prevout, coinPrev)) {
+    if (!view.GetCoin(prevout, coinPrev) || coinPrev.IsSpent()) {
         return;
     }
 
@@ -259,6 +272,6 @@ void CacheKernel(std::map<COutPoint, CStakeCache>& cache, const COutPoint& prevo
         return;
     }
 
-    CStakeCache c((coinPrev.nTime ? coinPrev.nTime : blockFrom->nTime), coinPrev.out.nValue);
-    cache.insert({prevout, c});
+    CStakeCache c(coinPrev.nHeight, blockFrom->GetBlockHash(), (coinPrev.nTime ? coinPrev.nTime : blockFrom->nTime), coinPrev.out.nValue);
+    cache.emplace(prevout, c);
 } // blackcoin: stakecache

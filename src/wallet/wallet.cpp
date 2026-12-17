@@ -1597,6 +1597,9 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
         }
     }
 
+    // blackcoin: clear cached stake kernel metadata on reorg so stale blockFromTime entries are evicted promptly
+    stakeCache.clear();
+
     // Blackcoin - Call to abandon orphaned coinstakes after handling disconnections
     AbandonOrphanedCoinstakes();
 }

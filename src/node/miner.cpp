@@ -274,6 +274,11 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
                     coinbaseTx.vout[0].SetEmpty();
                     pblock->nTime = coinbaseTx.nTime = txCoinStake.nTime;
                     pblock->vtx.insert(pblock->vtx.begin() + 1, MakeTransactionRef(CTransaction(txCoinStake)));
+                    // blackcoin: keep vTxFees and vTxSigOpsCost aligned with pblock->vtx after inserting coinstake at index 1
+                    pblocktemplate->vTxFees.insert(pblocktemplate->vTxFees.begin() + 1, CAmount{0});
+                    pblocktemplate->vTxSigOpsCost.insert(
+                        pblocktemplate->vTxSigOpsCost.begin() + 1,
+                        static_cast<int64_t>(WITNESS_SCALE_FACTOR * GetLegacySigOpCount(*pblock->vtx[1])));
                     *pfPoSCancel = false;
 
                     pwallet->WalletLogPrintf("COINSTAKE CREATED: found kernel at timestamp %d, hash %s, search interval %ds\n",
