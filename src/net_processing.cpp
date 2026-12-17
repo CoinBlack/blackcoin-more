@@ -193,6 +193,8 @@ static constexpr double MAX_ADDR_RATE_PER_SECOND{0.1};
 static constexpr size_t MAX_ADDR_PROCESSING_TOKEN_BUCKET{MAX_ADDR_TO_SEND};
 /** The compactblocks version we support. See BIP 152. */
 static constexpr uint64_t CMPCTBLOCKS_VERSION{2};
+/** Number of BLOCK_HEADER_SYNC penalties before discouraging a peer (matches 26.x 1/100 scoring). */
+static constexpr int HEADER_SYNC_DISCOURAGEMENT_THRESHOLD{100};
 
 // Internal stuff
 namespace {
@@ -240,6 +242,8 @@ struct Peer {
 
     /** Protects misbehavior data members */
     Mutex m_misbehavior_mutex;
+    /** Accumulated low-severity header-sync penalty count for this peer. */
+    int m_header_sync_misbehavior GUARDED_BY(m_misbehavior_mutex){0};
     /** Whether this peer should be disconnected and marked as discouraged (unless it has NetPermissionFlags::NoBan permission). */
     bool m_should_discourage GUARDED_BY(m_misbehavior_mutex){false};
 
@@ -668,6 +672,10 @@ private:
     /** Mark a peer as misbehaving, which will cause it to be disconnected and its
      *  address discouraged. */
     void Misbehaving(Peer& peer, const std::string& message);
+
+    /** Increment the low-severity header-sync penalty for a peer, discouraging it at
+     *  the 26.2-compatible threshold. */
+    void MisbehavingForHeaderSync(Peer& peer, const std::string& message);
 
     /**
      * Potentially mark a node discouraged based on the contents of a BlockValidationState object
@@ -1925,6 +1933,17 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
     {
         LOCK(cs_main);
 
+        // Extra checks to prevent "fill up memory by spamming with bogus blocks"
+        CBlockIndex* tip = m_chainman.ActiveChain().Tip();
+        if (tip && pblock->hashPrevBlock != tip->GetBlockHash()) {
+            const CBlockIndex* pcheckpoint = m_chainman.m_blockman.AutoSelectSyncCheckpoint(tip);
+            if (pcheckpoint && pblock->GetBlockTime() - pcheckpoint->nTime < 0) {
+                if (peer) MisbehavingForHeaderSync(*peer, "Block with timestamp before last checkpoint");
+                LogError("%s: block with timestamp before last checkpoint\n", __func__);
+                return false;
+            }
+        }
+
         // Check if block signature is canonical
         if (!CheckCanonicalBlockSignature(pblock)) {
             if (peer && !via_compact_block) Misbehaving(*peer, "Bad block signature encoding");
@@ -2208,6 +2227,24 @@ void PeerManagerImpl::Misbehaving(Peer& peer, const std::string& message)
     LogPrint(BCLog::NET, "Misbehaving: peer=%d%s\n", peer.m_id, message_prefixed);
 }
 
+void PeerManagerImpl::MisbehavingForHeaderSync(Peer& peer, const std::string& message)
+{
+    LOCK(peer.m_misbehavior_mutex);
+    const int score_before{peer.m_header_sync_misbehavior};
+    ++peer.m_header_sync_misbehavior;
+    const int score_now{peer.m_header_sync_misbehavior};
+
+    const std::string message_prefixed = message.empty() ? "" : (": " + message);
+    std::string warning;
+    if (score_now >= HEADER_SYNC_DISCOURAGEMENT_THRESHOLD && score_before < HEADER_SYNC_DISCOURAGEMENT_THRESHOLD) {
+        warning = " DISCOURAGE THRESHOLD EXCEEDED";
+        peer.m_should_discourage = true;
+    }
+
+    LogPrint(BCLog::NET, "Misbehaving: peer=%d (%d -> %d)%s%s\n",
+             peer.m_id, score_before, score_now, warning, message_prefixed);
+}
+
 void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidationState& state,
                                               bool via_compact_block, const std::string& message)
 {
@@ -2255,7 +2292,7 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
         if (peer) Misbehaving(*peer, message);
         return;
     case BlockValidationResult::BLOCK_HEADER_SYNC:
-        if (peer) Misbehaving(*peer, message);
+        if (peer) MisbehavingForHeaderSync(*peer, message);
         return;
     case BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE:
     case BlockValidationResult::BLOCK_TIME_FUTURE:
