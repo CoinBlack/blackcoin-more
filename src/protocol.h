@@ -362,6 +362,20 @@ static inline bool MayHaveUsefulAddressDB(ServiceFlags services)
     return (services & NODE_NETWORK) || (services & NODE_NETWORK_LIMITED);
 }
 
+// blackcoin: -blockunknownservices
+/** Whether to block peers/addresses advertising reserved experimental service bits (24-31) by default. */
+static constexpr bool DEFAULT_BLOCK_UNKNOWN_SERVICES{true};
+
+/** Bits 24-31 are reserved in Bitcoin for temporary experiments and are unused by Blackcoin More. */
+static constexpr ServiceFlags FORBIDDEN_SERVICE_BITS = ServiceFlags(
+    (1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) |
+    (1ULL << 28) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31));
+
+static inline bool HasForbiddenServiceBits(ServiceFlags services)
+{
+    return (services & FORBIDDEN_SERVICE_BITS) != 0;
+}
+
 /** A CService with information about it as peer */
 class CAddress : public CService
 {

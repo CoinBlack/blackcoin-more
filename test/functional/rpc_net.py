@@ -49,7 +49,7 @@ def seed_addrman(node):
     # If the addrman positioning/bucketing is changed, these might collide
     # and adding them fails.
     success = { "success": True }
-    assert_equal(node.addpeeraddress(address="1.2.3.4", tried=True, port=v), success)
+    assert_equal(node.addpeeraddress(address="1.2.3.4", tried=True, port=15714), success)
     assert_equal(node.addpeeraddress(address="2.0.0.0", port=15714), success)
     assert_equal(node.addpeeraddress(address="1233:3432:2434:2343:3234:2345:6546:4534", tried=True, port=15714), success)
     assert_equal(node.addpeeraddress(address="2803:0:1234:abcd::1", port=45324), success)
@@ -62,7 +62,7 @@ def seed_addrman(node):
 class NetTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
-        self.extra_args = [["-minrelaytxfee=0.00001000"], ["-minrelaytxfee=0.00000500"]]
+        self.extra_args = [["-minrelaytxfee=0.00200000"], ["-minrelaytxfee=0.00100000"]]
         self.supports_cli = False
 
     def run_test(self):
@@ -109,8 +109,8 @@ class NetTest(BitcoinTestFramework):
         # the address bound to on one side will be the source address for the other node
         assert_equal(peer_info[0][0]['addrbind'], peer_info[1][0]['addr'])
         assert_equal(peer_info[1][0]['addrbind'], peer_info[0][0]['addr'])
-        assert_equal(peer_info[0][0]['minfeefilter'], Decimal("0.00000500"))
-        assert_equal(peer_info[1][0]['minfeefilter'], Decimal("0.00001000"))
+        assert_equal(peer_info[0][0]['minfeefilter'], Decimal("0.00100000"))
+        assert_equal(peer_info[1][0]['minfeefilter'], Decimal("0.00200000"))
         # check the `servicesnames` field
         for info in peer_info:
             assert_net_servicesnames(int(info[0]["services"], 0x10), info[0]["servicesnames"])
@@ -381,7 +381,7 @@ class NetTest(BitcoinTestFramework):
         assert_equal(len(node.getnodeaddresses(count=0)), 2)
 
         self.log.debug("Test that adding an address, which collides with the address in tried table, fails")
-        colliding_address = "1.2.5.45"  # grinded address that produces a tried-table collision
+        colliding_address = "1.2.5.172"  # blackcoin: grinded address that produces a tried-table collision with 1.2.3.4:15714
         assert_equal(node.addpeeraddress(address=colliding_address, tried=True, port=15714), {"success": False, "error": "failed-adding-to-tried"})
         # When adding an address to the tried table, it's first added to the new table.
         # As we fail to move it to the tried table, it remains in the new table.
@@ -493,7 +493,7 @@ class NetTest(BitcoinTestFramework):
         expected = {
             "new": [
                     {
-                        "bucket_position": "82/8",
+                        "bucket_position": "82/38",
                         "address": "2.0.0.0",
                         "port": 15714,
                         "services": 9,
@@ -502,7 +502,7 @@ class NetTest(BitcoinTestFramework):
                         "source_network": "ipv4",
                     },
                     {
-                        "bucket_position": "336/24",
+                        "bucket_position": "336/59",
                         "address": "fc00:1:2:3:4:5:6:7",
                         "port": 15714,
                         "services": 9,
@@ -511,7 +511,7 @@ class NetTest(BitcoinTestFramework):
                         "source_network": "cjdns",
                     },
                     {
-                        "bucket_position": "963/46",
+                        "bucket_position": "963/33",
                         "address": "c4gfnttsuwqomiygupdqqqyy5y5emnk5c73hrfvatri67prd7vyq.b32.i2p",
                         "port": 15714,
                         "services": 9,
@@ -531,7 +531,7 @@ class NetTest(BitcoinTestFramework):
             ],
             "tried": [
                     {
-                        "bucket_position": "6/33",
+                        "bucket_position": "3/14",
                         "address": "1.2.3.4",
                         "port": 15714,
                         "services": 9,
@@ -540,7 +540,7 @@ class NetTest(BitcoinTestFramework):
                         "source_network": "ipv4",
                     },
                     {
-                        "bucket_position": "197/34",
+                        "bucket_position": "34/13",
                         "address": "1233:3432:2434:2343:3234:2345:6546:4534",
                         "port": 15714,
                         "services": 9,
@@ -549,7 +549,7 @@ class NetTest(BitcoinTestFramework):
                         "source_network": "ipv6",
                     },
                     {
-                        "bucket_position": "72/61",
+                        "bucket_position": "97/20",
                         "address": "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion",
                         "port": 15714,
                         "services": 9,
