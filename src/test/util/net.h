@@ -56,6 +56,9 @@ struct ConnmanTestMsg : public CConnman {
 
     bool ReceiveMsgFrom(CNode& node, CSerializedNetMsg&& ser_msg) const;
     void FlushSendBuffer(CNode& node) const;
+
+    bool AlreadyConnectedPublic(const CAddress& addr) { return AlreadyConnectedToAddress(addr); }; // blackcoin: -blockunknownservices
+    std::pair<CAddress, NodeSeconds> SelectFeelerAddressPublic() { return SelectFeelerAddress(); }; // blackcoin: -blockunknownservices
 };
 
 constexpr ServiceFlags ALL_SERVICE_FLAGS[]{

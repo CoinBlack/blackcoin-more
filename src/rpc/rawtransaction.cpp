@@ -102,7 +102,7 @@ static std::vector<RPCResult> DecodeTxDoc(const std::string& txid_field_doc)
         {RPCResult::Type::NUM, "weight", "The transaction's weight (between vsize*4-3 and vsize*4)"},
         {RPCResult::Type::NUM, "version", "The version"},
         {RPCResult::Type::NUM_TIME, "locktime", "The lock time"},
-        {RPCResult::Type::NUM_TIME, "time", "The transaction time"},
+        {RPCResult::Type::NUM_TIME, "time", /*optional=*/true, "The transaction time (for legacy transactions with signed version < 2) or the block time (for confirmed transactions)"},
         {RPCResult::Type::ARR, "vin", "",
         {
             {RPCResult::Type::OBJ, "", "",

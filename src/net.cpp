@@ -2644,6 +2644,7 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect)
                 const CAddress addr = m_anchors.back();
                 m_anchors.pop_back();
                 if (!addr.IsValid() || IsLocal(addr) || !g_reachable_nets.Contains(addr) ||
+                    (m_block_unknown_services && HasForbiddenServiceBits(addr.nServices)) || // blackcoin: -blockunknownservices
                     !HasAllDesirableServiceFlags(addr.nServices) ||
                     outbound_ipv46_peer_netgroups.count(m_netgroupman.GetGroup(addr))) continue;
                 addrConnect = addr;
@@ -2662,24 +2663,7 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect)
             NodeSeconds addr_last_try{0s};
 
             if (fFeeler) {
-                // First, try to get a tried table collision address. This returns
-                // an empty (invalid) address if there are no collisions to try.
-                std::tie(addr, addr_last_try) = addrman.SelectTriedCollision();
-
-                if (!addr.IsValid()) {
-                    // No tried table collisions. Select a new table address
-                    // for our feeler.
-                    std::tie(addr, addr_last_try) = addrman.Select(true);
-                } else if (AlreadyConnectedToAddress(addr)) {
-                    // If test-before-evict logic would have us connect to a
-                    // peer that we're already connected to, just mark that
-                    // address as Good(). We won't be able to initiate the
-                    // connection anyway, so this avoids inadvertently evicting
-                    // a currently-connected peer.
-                    addrman.Good(addr);
-                    // Select a new table address for our feeler instead.
-                    std::tie(addr, addr_last_try) = addrman.Select(true);
-                }
+                std::tie(addr, addr_last_try) = SelectFeelerAddress(); // blackcoin: -blockunknownservices
             } else {
                 // Not a feeler
                 // If preferred_net has a value set, pick an extra outbound
@@ -2704,6 +2688,11 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect)
 
             // only consider very recently tried nodes after 30 failed attempts
             if (current_time - addr_last_try < 10min && nTries < 30) {
+                continue;
+            }
+
+            // blackcoin: skip addresses advertising forbidden service bits (both non-feelers and feelers).
+            if (m_block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
                 continue;
             }
 
@@ -3387,9 +3376,39 @@ CConnman::~CConnman()
     Stop();
 }
 
-std::vector<CAddress> CConnman::GetAddresses(size_t max_addresses, size_t max_pct, std::optional<Network> network) const
+// blackcoin: -blockunknownservices (extracted feeler selection helper)
+std::pair<CAddress, NodeSeconds> CConnman::SelectFeelerAddress()
 {
-    std::vector<CAddress> addresses = addrman.GetAddr(max_addresses, max_pct, network);
+    // First, try to get a tried table collision address. This returns
+    // an empty (invalid) address if there are no collisions to try.
+    auto [addr, addr_last_try] = addrman.SelectTriedCollision();
+
+    if (!addr.IsValid()) {
+        // No tried table collisions. Select a new table address
+        // for our feeler.
+        return addrman.Select(true);
+    } else if (m_block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
+        // blackcoin: check forbidden service bits before AlreadyConnectedToAddress() so an
+        // existing manual/NoBan connection to a polluted incumbent cannot refresh it
+        // via addrman.Good(). Leave the collision unresolved for ResolveCollisions_()
+        // to evict and fall back to a new-table address for this feeler.
+        return addrman.Select(true);
+    } else if (AlreadyConnectedToAddress(addr)) {
+        // If test-before-evict logic would have us connect to a
+        // peer that we're already connected to, just mark that
+        // address as Good(). We won't be able to initiate the
+        // connection anyway, so this avoids inadvertently evicting
+        // a currently-connected peer.
+        addrman.Good(addr);
+        // Select a new table address for our feeler instead.
+        return addrman.Select(true);
+    }
+    return {addr, addr_last_try};
+}
+
+std::vector<CAddress> CConnman::GetAddresses(size_t max_addresses, size_t max_pct, std::optional<Network> network, const bool exclude_forbidden_services) const
+{
+    std::vector<CAddress> addresses = addrman.GetAddr(max_addresses, max_pct, network, exclude_forbidden_services);
     if (m_banman) {
         addresses.erase(std::remove_if(addresses.begin(), addresses.end(),
                         [this](const CAddress& addr){return m_banman->IsDiscouraged(addr) || m_banman->IsBanned(addr);}),
@@ -3398,7 +3417,7 @@ std::vector<CAddress> CConnman::GetAddresses(size_t max_addresses, size_t max_pc
     return addresses;
 }
 
-std::vector<CAddress> CConnman::GetAddresses(CNode& requestor, size_t max_addresses, size_t max_pct)
+std::vector<CAddress> CConnman::GetAddresses(CNode& requestor, size_t max_addresses, size_t max_pct, const bool exclude_forbidden_services)
 {
     auto local_socket_bytes = requestor.addrBind.GetAddrBytes();
     uint64_t cache_id = GetDeterministicRandomizer(RANDOMIZER_ID_ADDRCACHE)
@@ -3407,12 +3426,13 @@ std::vector<CAddress> CConnman::GetAddresses(CNode& requestor, size_t max_addres
         // For outbound connections, the port of the bound address is randomly
         // assigned by the OS and would therefore not be useful for seeding.
         .Write(requestor.IsInboundConn() ? requestor.addrBind.GetPort() : 0)
+        .Write(static_cast<uint64_t>(exclude_forbidden_services)) // blackcoin: -blockunknownservices
         .Finalize();
     const auto current_time = GetTime<std::chrono::microseconds>();
     auto r = m_addr_response_caches.emplace(cache_id, CachedAddrResponse{});
     CachedAddrResponse& cache_entry = r.first->second;
     if (cache_entry.m_cache_entry_expiration < current_time) { // If emplace() added new one it has expiration 0.
-        cache_entry.m_addrs_response_cache = GetAddresses(max_addresses, max_pct, /*network=*/std::nullopt);
+        cache_entry.m_addrs_response_cache = GetAddresses(max_addresses, max_pct, /*network=*/std::nullopt, exclude_forbidden_services);
         // Choosing a proper cache lifetime is a trade-off between the privacy leak minimization
         // and the usefulness of ADDR responses to honest users.
         //

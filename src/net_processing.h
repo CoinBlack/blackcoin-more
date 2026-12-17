@@ -76,6 +76,8 @@ public:
         //! Whether or not the internal RNG behaves deterministically (this is
         //! a test-only option).
         bool deterministic_rng{false};
+        //! blackcoin: whether to reject peers advertising reserved experimental service bits (bits 24-31).
+        bool block_unknown_services{DEFAULT_BLOCK_UNKNOWN_SERVICES};
     };
 
     static std::unique_ptr<PeerManager> make(CConnman& connman, AddrMan& addrman,
