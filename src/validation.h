@@ -924,6 +924,10 @@ private:
     //! otherwise raise the large-work fork warning for good, since its blocks stay in the index.
     bool ForksBelowLastCheckpoint(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+    //! Update m_best_invalid, dropping chains below the last checkpoint and clearing a stale
+    //! pointer when the latest checkpoint has advanced past the previously recorded chain.
+    void MaybeUpdateBestInvalid(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     /** The last header for which a headerTip notification was issued. */
     CBlockIndex* m_last_notified_header GUARDED_BY(GetMutex()){nullptr};
 
