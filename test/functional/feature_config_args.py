@@ -383,10 +383,10 @@ class ConfArgsTest(BitcoinTestFramework):
         def warning_msg(node, approx_size):
             return f'Warning: Disk space for "{node.datadir_path / node.chain / "blocks" }" may not accommodate the block files. Approximately {approx_size} GB of data will be stored in this directory.'
 
-        # Testnet3 node will log the warning
+        # Blackcoin testnet does not emit Bitcoin's testnet3 deprecation warning
         self.nodes[0].chain = 'testnet3'
         self.nodes[0].replace_in_config([('regtest=', 'testnet='), ('[regtest]', '[test]')])
-        with self.nodes[0].assert_debug_log([t3_warning_log]):
+        with self.nodes[0].assert_debug_log([], unexpected_msgs=[t3_warning_log]):
             self.start_node(0)
         # Some CI environments will have limited space and some others won't
         # so we need to handle both cases as a valid result.
