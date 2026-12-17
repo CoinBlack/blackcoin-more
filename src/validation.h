@@ -874,6 +874,15 @@ private:
 
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
 
+    //! Whether an invalid block's chain left the main chain before the last checkpoint. Such a
+    //! chain can never be followed, so it is not counted as the best invalid chain: its work would
+    //! otherwise raise the large-work fork warning for good, since its blocks stay in the index.
+    bool ForksBelowLastCheckpoint(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Update m_best_invalid, dropping chains below the last checkpoint and clearing a stale
+    //! pointer when the latest checkpoint has advanced past the previously recorded chain.
+    void MaybeUpdateBestInvalid(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     //! Internal helper for ActivateSnapshot().
     [[nodiscard]] bool PopulateAndValidateSnapshot(
         Chainstate& snapshot_chainstate,
