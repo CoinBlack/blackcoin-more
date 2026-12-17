@@ -1067,6 +1067,7 @@ public:
         std::vector<std::string> m_specified_outgoing;
         std::vector<std::string> m_added_nodes;
         bool m_i2p_accept_incoming;
+        bool block_unknown_services = DEFAULT_BLOCK_UNKNOWN_SERVICES; // blackcoin: -blockunknownservices
     };
 
     void Init(const Options& connOptions) EXCLUSIVE_LOCKS_REQUIRED(!m_added_nodes_mutex, !m_total_bytes_sent_mutex)
@@ -1102,6 +1103,7 @@ public:
             }
         }
         m_onion_binds = connOptions.onion_binds;
+        m_block_unknown_services = connOptions.block_unknown_services; // blackcoin: -blockunknownservices
     }
 
     CConnman(uint64_t seed0, uint64_t seed1, AddrMan& addrman, const NetGroupManager& netgroupman,
@@ -1158,16 +1160,17 @@ public:
      *
      * @param[in] max_addresses  Maximum number of addresses to return (0 = all).
      * @param[in] max_pct        Maximum percentage of addresses to return (0 = all).
-     * @param[in] network        Select only addresses of this network (nullopt = all).
+     * @param[in] network                    Select only addresses of this network (nullopt = all).
+     * @param[in] exclude_forbidden_services blackcoin: skip addresses advertising forbidden service bits (bits 24-31).
      */
-    std::vector<CAddress> GetAddresses(size_t max_addresses, size_t max_pct, std::optional<Network> network) const;
+    std::vector<CAddress> GetAddresses(size_t max_addresses, size_t max_pct, std::optional<Network> network, const bool exclude_forbidden_services = false) const;
     /**
      * Cache is used to minimize topology leaks, so it should
      * be used for all non-trusted calls, for example, p2p.
      * A non-malicious call (from RPC or a peer with addr permission) should
      * call the function without a parameter to avoid using the cache.
      */
-    std::vector<CAddress> GetAddresses(CNode& requestor, size_t max_addresses, size_t max_pct);
+    std::vector<CAddress> GetAddresses(CNode& requestor, size_t max_addresses, size_t max_pct, const bool exclude_forbidden_services = false);
 
     // This allows temporarily exceeding m_max_outbound_full_relay, with the goal of finding
     // a peer that is better than all our current peers.
@@ -1338,6 +1341,13 @@ private:
      */
     bool AlreadyConnectedToAddress(const CAddress& addr);
 
+    /**
+     * blackcoin: Select an address for a feeler connection: try a tried-table collision first,
+     * falling back to a new-table address if there is no collision, we are already
+     * connected to the incumbent, or the incumbent advertises forbidden service bits.
+     */
+    std::pair<CAddress, NodeSeconds> SelectFeelerAddress();
+
     bool AttemptToEvictConnection();
     CNode* ConnectNode(CAddress addrConnect, const char *pszDest, bool fCountFailure, ConnectionType conn_type, bool use_v2transport) EXCLUSIVE_LOCKS_REQUIRED(!m_unused_i2p_sessions_mutex);
     void AddWhitelistPermissionFlags(NetPermissionFlags& flags, const CNetAddr &addr) const;
@@ -1479,6 +1489,7 @@ private:
     int nMaxFeeler;
     int m_max_outbound;
     bool m_use_addrman_outgoing;
+    bool m_block_unknown_services{DEFAULT_BLOCK_UNKNOWN_SERVICES}; // blackcoin: -blockunknownservices
     CClientUIInterface* m_client_interface;
     NetEventsInterface* m_msgproc;
     /** Pointer to this node's banman. May be nullptr - check existence before dereferencing. */

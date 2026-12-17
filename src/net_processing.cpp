@@ -3714,6 +3714,14 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         {
             m_addrman.SetServices(pfrom.addr, nServices);
         }
+        // blackcoin: -blockunknownservices
+        if (m_opts.block_unknown_services && !pfrom.HasPermission(NetPermissionFlags::NoBan) && !pfrom.IsManualConn() && HasForbiddenServiceBits(nServices))
+        {
+            LogPrint(BCLog::NET, "peer=%d advertised forbidden service bits (%016x); discouraging and disconnecting\n", pfrom.GetId(), static_cast<uint64_t>(nServices));
+            if (m_banman) m_banman->Discourage(pfrom.addr);
+            pfrom.fDisconnect = true;
+            return;
+        }
         if (pfrom.ExpectServicesFromConn() && !HasAllDesirableServiceFlags(nServices))
         {
             LogPrint(BCLog::NET, "peer=%d does not offer the expected services (%08x offered, %08x expected); disconnecting\n", pfrom.GetId(), nServices, GetDesirableServiceFlags(nServices));
@@ -4125,6 +4133,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         const bool rate_limited = !pfrom.HasPermission(NetPermissionFlags::Addr);
         uint64_t num_proc = 0;
         uint64_t num_rate_limit = 0;
+        uint64_t num_forbidden_services = 0; // blackcoin: -blockunknownservices
         Shuffle(vAddr.begin(), vAddr.end(), m_rng);
         for (CAddress& addr : vAddr)
         {
@@ -4139,6 +4148,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 }
             } else {
                 peer->m_addr_token_bucket -= 1.0;
+            }
+            // blackcoin: -blockunknownservices
+            if (m_opts.block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
+                ++num_forbidden_services;
+                continue;
             }
             // We only bother storing full nodes, though this may include
             // things which we would not make an outbound connection to, in
@@ -4167,8 +4181,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
         peer->m_addr_processed += num_proc;
         peer->m_addr_rate_limited += num_rate_limit;
-        LogPrint(BCLog::NET, "Received addr: %u addresses (%u processed, %u rate-limited) from peer=%d\n",
-                 vAddr.size(), num_proc, num_rate_limit, pfrom.GetId());
+        LogPrint(BCLog::NET, "Received addr: %u addresses (%u processed, %u rate-limited, %u forbidden-services) from peer=%d\n",
+                 vAddr.size(), num_proc, num_rate_limit, num_forbidden_services, pfrom.GetId());
 
         m_addrman.Add(vAddrOk, pfrom.addr, 2h);
         if (vAddr.size() < 1000) peer->m_getaddr_sent = false;
@@ -5067,12 +5081,17 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
         peer->m_addrs_to_send.clear();
         std::vector<CAddress> vAddr;
+        // blackcoin: pass block_unknown_services into GetAddresses() to filter before 23% quota
         if (pfrom.HasPermission(NetPermissionFlags::Addr)) {
-            vAddr = m_connman.GetAddresses(MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, /*network=*/std::nullopt);
+            vAddr = m_connman.GetAddresses(MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, /*network=*/std::nullopt, m_opts.block_unknown_services);
         } else {
-            vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND);
+            vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, m_opts.block_unknown_services);
         }
         for (const CAddress &addr : vAddr) {
+            // blackcoin: defense-in-depth for -blockunknownservices
+            if (m_opts.block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
+                continue;
+            }
             PushAddress(*peer, addr);
         }
         return;
