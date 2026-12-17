@@ -1,354 +1,301 @@
 # Staking Flow Analysis
 
+**Last updated:** 2026-12-17
+**Scope:** Current `v28.x-dev` / `28.4.2` staking code.
+
 ## Files Involved
 
-- `src/node/miner.cpp` — PoSMiner, SignBlock, CreateNewBlock
-- `src/wallet/staking.cpp` — CreateCoinStake, SelectCoinsForStaking
-- `src/validation.cpp` — CheckBlockSignature
-- `src/pos.cpp` — CheckProofOfStake
+- `src/node/miner.cpp` — `PoSMiner`, `SignBlock`, `CreateNewBlock`
+- `src/wallet/staking.cpp` — `CreateCoinStake`, `SelectCoinsForStaking`
+- `src/validation.cpp` — `CheckBlockSignature`
+- `src/pos.cpp` — `CheckProofOfStake`
+- `src/wallet/rpc/spend.cpp` — `optimizeutxoset`
 
 ## Staking Flow
 
-### 1. Destination Resolution (PoSMiner, miner.cpp:690-725)
+### 1. Destination Resolution (`PoSMiner`)
 
-1. Look up label `"SignKey"` with `AddressPurpose::SIGNKEY` from address book via `ForEachAddrBookEntry` (lines 696-704)
-2. Self-healing guard (lines 706-709): if a stored `dest` exists but is neither `CNoDestination` nor `PKHash`, delete and reset (handles corrupted/legacy entries)
-3. If not found, call `GetNewDestination(OutputType::LEGACY, label)` to create a new P2PKH address and set `AddressPurpose::SIGNKEY` (lines 711-718)
-4. `dest` is a `CTxDestination` (P2PKH address), only used to create the block template via `CreateNewBlock(GetScriptForDestination(dest), ...)`. The actual reward destination is determined by the kernel type.
+1. Look up the address book entry with label `"SignKey"` and `AddressPurpose::SIGNKEY` via `ForEachAddrBookEntry`.
+2. If a stored destination is neither `CNoDestination` nor `PKHash`, convert that address book entry back to a normal receiving address with `SetAddressBook(dest, "", AddressPurpose::RECEIVE)` and clear the local `dest`. The entry is not deleted.
+3. If no valid `SignKey` destination exists, call `GetNewDestination(OutputType::LEGACY, label)` to create a legacy P2PKH address and mark it `AddressPurpose::SIGNKEY`. If keypool generation fails, staking is disabled and `PoSMiner` returns.
+4. `dest` is passed to `CreateNewBlock()` and `CreateCoinStake()`. It is used both for template construction and to resolve the block-signing pubkey placed in the OP_RETURN carrier. The reward script itself is derived from the kernel output type, not from `dest`.
 
-### 2. Block Assembly (CreateNewBlock, miner.cpp:140)
+### 2. Block Assembly (`CreateNewBlock`)
 
-- Sets PoS difficulty via `GetNextTargetRequired(..., true)` (line 203)
-- Calls `wallet::CreateCoinStake(*pwallet, pblock->nBits, 1, txCoinStake, nFees, destination)` at line 244
-- If coinstake found, inserts it as `vtx[1]` and sets coinbase to empty (lines 247-249)
+- With `pwallet != nullptr`, the PoS path masks `pblock->nTime` before transaction selection and reserves additional block weight for the coinstake transaction.
+- PoS difficulty is selected with `GetNextTargetRequired(..., true)`.
+- Calls `wallet::CreateCoinStake(*pwallet, pblock->nBits, 1, txCoinStake, nFees, destination)`.
+- If a coinstake is found, inserts it as `vtx[1]`, empties the coinbase output, sets `BLOCK_PROOF_OF_STAKE`, and uses the coinstake timestamp for the block.
+- If no kernel is found, `CreateNewBlock()` returns `nullptr` and signals `fPoSCancel`.
 
-### 3. Coin Selection and Kernel Finding (CreateCoinStake, staking.cpp:252-415)
+### 3. Coin Selection and Kernel Finding (`CreateCoinStake`)
 
-1. Select UTXOs meeting depth/amount criteria via `SelectCoinsForStaking`
-2. For each UTXO, scan backward in time to find a kernel (age * value ≥ target)
-3. When kernel found, proceed to output construction
+1. `SelectCoinsForStaking()` obtains candidates from `AvailableCoinsForStaking()`, which iterates the wallet's `mapWallet` and applies depth, maturity, trust, reserve, lock, spent, and amount filters.
+2. `CreateCoinStake()` may populate/use `wallet.stakeCache` when `-stakecache` is enabled.
+3. For each selected UTXO, `CheckKernel()` searches backward from `txNew.nTime` to find a kernel meeting the stake target.
+4. With the normal `PoSMiner` call using `nSearchInterval = 1`, the search checks the current masked window timestamp.
 
-### 4. Kernel Type Handling (staking.cpp:328-387)
+### 4. Kernel Type Handling (`CreateCoinStake`)
 
-`CreateCoinStake` accepts only four kernel types — anything else `break`s out of the search (line 329-332):
+`CreateCoinStake()` supports four kernel script types:
 
-| Type | Script | Can stake? | Signature verified? |
+| Type | Script | Can stake? | Reward output |
 |---|---|---|---|
-| **PUBKEY** | `<pubkey> OP_CHECKSIG` | ✅ | ✅ Yes |
-| **PUBKEYHASH** | `OP_DUP OP_HASH160 <hash> OP_EQUALVERIFY OP_CHECKSIG` | ✅ | ✅ Yes |
-| **WITNESS_V0_KEYHASH** | `OP_0 <20-byte-hash>` | ✅ | ❌ No (trivial pass) |
-| **WITNESS_V1_TAPROOT** | `OP_1 <32-byte-key>` | ✅ **Verified on regtest** | ❌ No (trivial pass) |
-| **SCRIPTHASH (P2SH)** | `OP_HASH160 <hash> OP_EQUAL` | ❌ | — |
-| **WITNESS_V0_SCRIPTHASH** | `OP_0 <32-byte-hash>` | ❌ | — |
-| **MULTISIG / NULL_DATA / NONSTANDARD** | — | ❌ | — |
+| `PUBKEY` | `<pubkey> OP_CHECKSIG` | Yes | **P2PKH**, auto-upgraded from legacy P2PK |
+| `PUBKEYHASH` | `OP_DUP OP_HASH160 <hash> OP_EQUALVERIFY OP_CHECKSIG` | Yes | P2PKH |
+| `WITNESS_V0_KEYHASH` | `OP_0 <20-byte-hash>` | Yes | P2WPKH |
+| `WITNESS_V1_TAPROOT` | `OP_1 <32-byte-key>` | Yes | P2TR |
+| `SCRIPTHASH` (P2SH) | `OP_HASH160 <hash> OP_EQUAL` | No | — |
+| `WITNESS_V0_SCRIPTHASH` | `OP_0 <32-byte-hash>` | No | — |
+| `MULTISIG / NULL_DATA / NONSTANDARD` | — | No | — |
 
-The two Witness types can stake, but because `VerifySignature` passes `nullptr` for the witness (sign.cpp:734) and `SCRIPT_VERIFY_NONE` is used, their coinstake signature is never actually checked — security relies entirely on the kernel hash (stake modifier + prevout + timestamp). Only PUBKEY and PUBKEYHASH kernels get a real CHECKSIG verification.
+Any unsupported kernel type exits the current kernel search.
 
-#### After June 2026 cleanup — unified flow
+#### Carrier and reward construction
 
-The `bMinterKey` flag and P2PK intermediate output have been **removed**. Every kernel type follows the same structure:
+All supported kernel types follow the same structure:
 
-1. **Single SignKey pubkey lookup** (before if/else chain): Get the block-signing pubkey from the `destination` parameter. All kernel types use the same key for the carrier.
-2. **OP_RETURN carrier** built directly from the SignKey pubkey: `OP_RETURN <pubkey> <timestamp>`. No more Solver round-trip.
-3. **Reward preserves the kernel's native script type**:
-   - PUBKEY kernel: `scriptPubKeyOut = scriptPubKeyKernel` (P2PK reward)
-   - PUBKEYHASH kernel: `scriptPubKeyOut` built from the kernel's hash160 → P2PKH reward
-   - WITNESS_V0_KEYHASH / WITNESS_V1_TAPROOT kernel: `scriptPubKeyOut = scriptPubKeyKernel` — reward is P2WPKH or P2TR
+1. Resolve the block-signing pubkey from the `destination` (`"SignKey"`) parameter.
+2. Build the OP_RETURN carrier directly from that pubkey:
+   ```text
+   OP_RETURN <SignKey pubkey> <4-byte little-endian timestamp>
+   ```
+3. Determine the reward script from the kernel type:
+   - `PUBKEY`: automatically upgraded to P2PKH for the pubkey in the kernel script:
+     `GetScriptForDestination(PKHash(CPubKey(vSolutions[0])))`.
+   - `PUBKEYHASH`: keeps the P2PKH script from the kernel.
+   - `WITNESS_V0_KEYHASH`: keeps P2WPKH.
+   - `WITNESS_V1_TAPROOT`: keeps P2TR.
 
-### 5. Output Layout (unified)
+The old `bMinterKey` flag and P2PK intermediate reward output are gone. The SignKey pubkey is used only in the unspendable carrier; it does not control the reward script.
 
-```
-vout[0]: empty (marker)
-vout[1]: OP_RETURN <pubkey> <timestamp>  ← block-signing key carrier (non-spendable)
-vout[2]: <native script type>            ← reward (P2PK/P2PKH/P2WPKH/P2TR per kernel)
-vout[3]: <same type> split reward        ← if nCredit ≥ 1000 COIN
-vout[4]: devfund                         ← if enabled
-```
+#### Input combining
 
-### 6. Signing (staking.cpp:488-513)
+After finding the kernel, `CreateCoinStake()` scans the selected coins again to combine additional inputs:
 
-- **Legacy**: Uses `SignSignature(*GetLegacyScriptPubKeyMan(), ...)` to sign each coinstake input (line 494)
-- **Descriptor**: Uses `wallet.SignTransaction()` which signs via descriptor providers (line 511). The wallet saves `txNew.nTime` before signing and restores it after (lines 510-512), because `SignTransaction` zeroes `nTime` for v2 transactions — see `agent/Txv2Coinstake.md` for the txid-collision implications and the OP_RETURN carrier fix.
+- Same-script inputs matching `scriptPubKeyKernel` are eligible for every supported kernel type.
+- For `PUBKEYHASH` kernels, the wallet also looks up the kernel pubkey through `GetSolvingProvider(scriptPubKeyKernel)` and builds the counterpart P2PK script.
+- For `PUBKEY` kernels, the counterpart script is the upgraded P2PKH `scriptPubKeyOut`.
+- This provides bidirectional P2PK/P2PKH combining for outputs belonging to the same key. The old `scriptPubKeyP2PK` / `combineP2PK` naming no longer describes the code; current variables are `scriptPubKeyAlt` / `combineAlt`.
+- Combining guards include:
+  - exact `COutPoint` comparison against the kernel outpoint
+  - maximum 10 inputs
+  - `GetStakeCombineThreshold()` of 250 BLK
+  - reserve-balance limit
+  - skipping individual UTXOs at or above the combine threshold
+  - `pcoin.first->nTimeSmart <= txNew.nTime`
 
-### 7. Block Signing (SignBlock, miner.cpp:654-696)
+### 5. Output Layout
 
-After the OP_RETURN carrier fix, `vout[1]` is no longer P2PK — it is `OP_RETURN <pubkey> <timestamp>`. `SignBlock` handles both cases:
+The output count depends on stake splitting and dev-fund donation:
 
-1. Reads vout[1] (or vout[0] for PoW) from the coinstake (line 657)
-2. Checks `Solver(scriptPubKey, vSolutions)` — accepts either:
-   - `TxoutType::PUBKEY` (fallback/PoW) — extracts pubkey directly from script
-   - `TxoutType::NULL_DATA` (OP_RETURN carrier) — parses 2 GetOps, extracts pubkey from first push
-3. Both paths extract a `CPubKey` and then sign via:
-   - **Legacy path**: `GetLegacyScriptPubKeyMan()->GetKey(...)` → `key.Sign()` (lines 681-688)
-   - **Descriptor path**: `PKHash(pubkey)` → `keystore.SignBlockHash()` (lines 691-694)
-
-### 8. Validation (CheckBlockSignature, validation.cpp:3860-3897)
-
-For PoS blocks:
-- Checks vout[1] scriptPubKey type (line 3870)
-- **PUBKEY** (lines 3872-3875): Verifies block signature against the pubkey in the script
-- **NULL_DATA (OP_RETURN)** (lines 3876-3893): Extracts pubkey from OP_RETURN and verifies signature
-- Other types: Rejected (explicit type guard; returns `false` at line 3896)
-
-### 9. Proof of Stake Verification (CheckProofOfStake, pos.cpp)
-
-- Verifies the kernel UTXO meets age/value requirements
-- Calls `VerifySignature(coinPrev, txin.prevout.hash, tx, 0, SCRIPT_VERIFY_NONE)` at line 157
-- Ensures coinstake input is properly signed
-
-#### Why SCRIPT_VERIFY_NONE
-
-`VerifySignature` (sign.cpp:718) passes `nullptr` for the witness parameter:
-
-```cpp
-return VerifyScript(txin.scriptSig, txout.scriptPubKey, nullptr, flags, checker);
-```
-
-Inside `VerifyScript` (interpreter.cpp:1973):
-- Line 2006: `if (flags & SCRIPT_VERIFY_WITNESS)` — if **not** set, witness programs are **completely skipped**
-- Line 2023: `if (flags & SCRIPT_VERIFY_P2SH)` — if **not** set, P2SH redeem script execution is **skipped**
-
-| Kernel type | scriptPubKey | With SCRIPT_VERIFY_NONE | With P2SH\|WITNESS |
-|---|---|---|---|
-| **P2PK** | `<pubkey> OP_CHECKSIG` | CHECKSIG verifies signature (proper) | CHECKSIG verifies signature (same) |
-| **P2PKH** | `OP_DUP OP_HASH160 <hash> OP_EQUALVERIFY OP_CHECKSIG` | CHECKSIG verifies signature (proper) | CHECKSIG verifies signature (same) |
-| **P2WPKH** | `OP_0 <hash160>` | Executed as plain script: push 0, push hash — stack top truthy → **passes, no sig check** | Witness program detected → `VerifyWitnessProgram` with empty witness → expects 2 items → **fails** |
-| **P2SH** | `OP_HASH160 <hash> OP_EQUAL` | Just checks hash match — **passes, no redeem script** | Requires valid redeem script in scriptSig → coinstake doesn't have one → **fails** |
-| **P2TR** | `OP_1 <32-byte-key>` | Executed as plain script: push 1, push key — stack top truthy → **passes, no sig check** | Witness v1 program → empty witness → **fails** |
-
-**Security implication**: P2WPKH / P2SH / P2TR kernels have **no actual signature verification** with `SCRIPT_VERIFY_NONE`. The scriptPubKey executes as a plain script and always succeeds. Security for these kernel types relies entirely on the kernel hash computation. Only P2PK and P2PKH kernels are properly verified through CHECKSIG.
-
-**Cross-codebase comparison:**
-
-| Codebase | `CheckProofOfStake` signature verification | P2WPKH kernel sig verified? | P2TR kernel sig verified? |
-|---|---|---|---|
-| **Blackmore284** | `VerifySignature(..., SCRIPT_VERIFY_NONE)` → `VerifyScript(..., nullptr, 0, ...)` | ❌ No | ❌ No |
-| **Qtum** | `VerifySignature(..., SCRIPT_VERIFY_NONE)` → `VerifyScript(..., NULL, 0, ...)` | ❌ No | ❌ No |
-| **Peercoin** | `VerifyScript(..., &witness, SCRIPT_VERIFY_P2SH, ...)` | ✅ Yes | N/A (P2TR not supported) |
-
-Peercoin fixed this by calling `VerifyScript` directly with the actual witness data and `SCRIPT_VERIFY_P2SH`. Applying the Peercoin fix to Blackmore284 is a **soft fork** (tightening rules: new nodes reject blocks with invalid signatures that old nodes accepted). It is safe if all existing P2WPKH/P2TR coinstakes have valid witness data.
-
-**On-chain audit (June 2026, v28-SEGWIT branch):** Scanned all witness-kernel coinstakes from SegWit activation to tip on both networks. Every witness kernel has well-formed witness data (2-item `[DER-sig, compressed-pubkey]` for P2WPKH, no P2TR kernels found yet). Safe for soft fork.
-
-| Network | SegWit activation block | Scanned to | Total coinstakes | Witness kernels | P2WPKH | P2TR | Malformed |
-|---|---|---|---|---|---|---|---|
-| **Testnet** | 2,070,000 | 2,852,570 | 782,417 | 61,196 | 61,196 | 0 | 0 |
-| **Mainnet** | 5,805,000 | 5,928,105 | 123,106 | 3 | 3 | 0 | 0 |
-
-**Taproot activation status** (as of June 2026): Mainnet BIP9 signaling to start with next release (late 2026). Testnet `locked_in` since block 2,850,000 — activates at block 2,865,000. Regtest `ALWAYS_ACTIVE`. The soft fork does not depend on Taproot activation — it fixes P2WPKH kernels (the only witness type on-chain). When Taproot activates, P2TR kernels will also be covered by the same fix.
-
-**P2TR signing fix** (June 2026, v28-SEGWIT branch): `SCRIPT_VERIFY_TAPROOT` was missing from `STANDARD_SCRIPT_VERIFY_FLAGS` in `policy.h`, causing P2TR signing to silently fail. Without this flag, `VerifyWitnessProgram` (`interpreter.cpp:1920`) returns `set_success` without checking the witness — the signing test verification at `sign.cpp:572` treated P2TR as a no-op. This caused `::SignTransaction` to return `true` on the first (wrong) `ScriptPubKeyMan` instead of falling through to the correct P2TR descriptor. Fix: added `SCRIPT_VERIFY_TAPROOT` to `STANDARD_SCRIPT_VERIFY_FLAGS` (standard-only, not mandatory). Also added `SCRIPT_VERIFY_WITNESS` and `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` to `MANDATORY_SCRIPT_VERIFY_FLAGS`. Verified on regtest: P2TR regular sends and P2TR staking. See `agent/P2TRSigningFix.md`.
-
-### 10. Why No TxIndex is Needed for Staking
-
-Despite Blackcoin More enabling txindex by **default** (`DEFAULT_TXINDEX = true` in `index/txindex.h:10`), the staking hot path never touches it. The kernel hash requires no historical transaction data — only three sources, all available without txindex:
-
-| Kernel hash parameter | Source |
+| Output | Meaning |
 |---|---|
-| `nStakeModifier` | `CBlockIndex::nStakeModifier` (chain tip block index, in-memory) |
-| `txPrev.nTime` | `Coin::nTime` (UTXO set LevelDB, or `blockFrom->nTime` fallback via `GetAncestor`) |
-| `prevout.hash` + `prevout.n` | Already known (the UTXO being checked) |
-| `nWeight (amount)` | `Coin::out.nValue` (UTXO set LevelDB) |
-| `nTimeTx` | Current block timestamp |
+| `vout[0]` | Empty marker |
+| `vout[1]` | `OP_RETURN <SignKey pubkey> <4-byte timestamp>` — non-spendable carrier |
+| `vout[2]` | Reward output: P2PKH/P2WPKH/P2TR (legacy P2PK kernels are upgraded to P2PKH) |
+| `vout[3]` | If reward >= 500 BLK: second split reward output. Otherwise if dev-fund is enabled: dev-fund output. Omitted if neither applies. |
+| `vout[4]` | Dev-fund output when reward is split and dev-fund is enabled |
 
-Three data sources make this work, even for UTXOs from 2014:
+`GetStakeSplitThreshold()` is `2 * GetStakeCombineThreshold()` = 500 BLK. A split reward divides `nCredit` between `vout[2]` and `vout[3]` with `vout[2]` rounded down to a cent.
 
-#### Source 1: Wallet DB (`mapWallet`)
+### 6. Coinstake Signing
 
-On startup, `WalletBatch::LoadWallet` in `walletdb.cpp:1160` loads **every** transaction the wallet has ever owned into `CWalletTx::mapWallet` — with **no age filter**. `LoadTxRecords` (line 1028) iterates all TX-keyed records via cursor, and `CWallet::LoadToWallet` (wallet.cpp:1202) inserts each into `mapWallet`. Each `CWalletTx` carries a full `CTransactionRef tx`, so `tx->vout[n].nValue` and `tx->vout[n].scriptPubKey` are always available in memory.
+- **Legacy wallet**: signs each input with `SignSignature(*GetLegacyScriptPubKeyMan(), ...)`.
+- **Descriptor wallet**: calls `wallet.SignTransaction()` after fetching input coins. `CreateCoinStake()` saves `txNew.nTime` before signing and restores it afterward because `SignTransaction()` zeroes `nTime` for v2 transactions. See `agent/Txv2Coinstake.md`.
 
-`AvailableCoinsForStaking` at `staking.cpp:110` iterates `mapWallet` directly. An explicit comment at `staking.cpp:310-312` documents the optimization:
+### 7. Block Signing (`SignBlock`)
 
-> *"We use the cached transaction data in CWalletTx instead of hitting disk with g_txindex->FindTx. This reduces block creation time from ~100s to <100ms."*
+`SignBlock()` reads `vout[1]` for PoS blocks (or `vout[0]` for PoW) and extracts the block-signing pubkey:
 
-#### Source 2: UTXO Set LevelDB
+- `TxoutType::PUBKEY`: legacy fallback/PoW path; pubkey comes directly from the script.
+- `TxoutType::NULL_DATA`: OP_RETURN carrier path; parses the OP_RETURN and first pubkey push, then validates the pubkey encoding. The timestamp push is ignored.
 
-The `Coin` struct (`coins.h:34-105`) stores everything needed for the kernel hash:
-- `CTxOut out` → `nValue`, `scriptPubKey`
-- `uint32_t nHeight : 31` (line 47)
-- `unsigned int nTime` (line 50)
+Signing paths:
 
-Serialization writes all fields to LevelDB (`coins.h:76-82`). `CCoinsViewDB::GetCoin` in `txdb.cpp:68-70` reads them back with a single LevelDB read by outpoint key. Staking/verification uses this at:
+- **Legacy wallet**: fetches the key by `CKeyID(Hash160(pubkey))`, checks the returned key matches the script pubkey, and signs with `key.Sign()`.
+- **Descriptor wallet**: builds `PKHash(pubkey)` and calls `keystore.SignBlockHash()`.
+
+### 8. Block Signature Validation (`CheckBlockSignature`)
+
+Current `CheckBlockSignature()` behavior:
+
+- Proof-of-work blocks require an empty `vchBlockSig`.
+- Proof-of-stake blocks require a non-empty signature and inspect `block.vtx[1]->vout[1]`.
+- If `Solver()` reports `TxoutType::PUBKEY`, the signature is verified directly against the script pubkey.
+- Otherwise, the script is parsed as an OP_RETURN carrier:
+  - first opcode must be `OP_RETURN`
+  - next pushed value must be a compressed or uncompressed pubkey
+  - `vchBlockSig` is verified against that pubkey
+  - trailing pushes, including the timestamp, are ignored
+
+The current carrier format is therefore consensus-compatible without a new block-signature rule.
+
+### 9. Proof-of-Stake Verification (`CheckProofOfStake`)
+
+`CheckProofOfStake()` validates:
+
+1. Previous output exists and is mature.
+2. The block containing the previous output is present in the chain index.
+3. The coinstake signature is valid.
+4. The kernel hash meets the target.
+
+Signature verification uses current `VerifyScript()` directly:
 
 ```cpp
-view.GetCoin(txin.prevout, coinPrev)                 // pos.cpp:142 (CheckProofOfStake)
-view.GetCoin(prevout, coinPrev)                       // pos.cpp:178 (CheckKernel, cache miss)
-view.GetCoin(prevout, coinPrev)                       // pos.cpp:218 (CacheKernel)
-coinPrev.nTime                                       // pos.cpp:160, 198, 231
-coinPrev.out.nValue                                  // pos.cpp:160, 198, 231
-coinPrev.nHeight                                     // pos.cpp:147, 182, 222
-(coinPrev.nTime ? coinPrev.nTime : blockFrom->nTime)  // pos.cpp:160, 198, 231 (fallback)
+uint32_t script_flags{SCRIPT_VERIFY_P2SH};
+if (DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
+    script_flags |= SCRIPT_VERIFY_WITNESS;
+}
+if (DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_TAPROOT)) {
+    script_flags |= SCRIPT_VERIFY_TAPROOT;
+}
+
+VerifyScript(txin.scriptSig, coinPrev.out.scriptPubKey,
+             &txin.scriptWitness, script_flags, checker);
 ```
 
-#### Source 3: In-Memory Block Index
+Consequences:
 
-`GetAncestor` in `chain.cpp:93-118` walks in-memory `pprev` and `pskip` pointers only — **never reads block files or txindex**. The `nTime` field is a plain `uint32_t` member of `CBlockIndex` (`chain.h:190`). Staking uses it as fallback at `pos.cpp:151, 187, 226`:
+- P2PK/P2PKH kernels are verified by their normal CHECKSIG path.
+- P2WPKH witness signatures are verified once SegWit is active after `pindexPrev`.
+- P2TR witness signatures are verified once Taproot is active after `pindexPrev`.
+- `SCRIPT_VERIFY_P2SH` is always enabled; SegWit/Taproot flags are deployment-gated to avoid mixed-version consensus splits before activation.
 
-```cpp
-CBlockIndex* blockFrom = pindexPrev->GetAncestor(coinPrev.nHeight);
-// coinPrev.nTime ?: blockFrom->nTime
-```
+The earlier claim that `CheckProofOfStake()` used `VerifySignature(..., SCRIPT_VERIFY_NONE)` and never verified P2WPKH/P2TR witnesses is obsolete.
 
-This works for any height, including UTXOs from block 1, because the entire block tree index is held in memory (in practice ~5GB for 800K+ blocks with all fields).
+### 10. Why No TxIndex Is Needed for Staking
 
-#### What TxIndex Is Actually Used For
+The staking hot path does not use txindex. Kernel hashing needs:
 
-TxIndex (`index/txindex.cpp`, `node/transaction.cpp:135`) is only needed for:
-- **RPCs**: `getrawtransaction` on old/spent transactions
-- **REST API**: Transaction lookups by txid
-- **Backwards wallet lookup**: When a txid is requested that's no longer in `mapWallet`
+| Kernel hash input | Source |
+|---|---|
+| `nStakeModifier` | `CBlockIndex::nStakeModifier` from the chain tip |
+| `txPrev.nTime` | `Coin::nTime`, or `blockFrom->nTime` fallback |
+| `prevout.hash` + `prevout.n` | The UTXO being checked |
+| `nWeight` | `Coin::out.nValue` |
+| `nTimeTx` | The candidate block timestamp |
 
-None of these are on the staking hot path.
+Three data sources make this work:
+
+#### Wallet database (`mapWallet`)
+
+Wallet loading restores owned transactions into `CWalletTx::mapWallet`. `AvailableCoinsForStaking()` iterates `mapWallet` directly, so `CWalletTx` supplies the output values and scripts used during staking without txindex lookups.
+
+#### UTXO set (`Coin`)
+
+`Coin` contains the output, height, coinbase/coinstake flags, and `nTime`. Staking and validation read it through `CCoinsViewCache::GetCoin()` and fall back to the block time when v2+ `Coin.nTime` is zero.
+
+#### In-memory block index
+
+`CBlockIndex::GetAncestor()` walks in-memory `pprev`/`pskip` pointers and never reads block files or txindex. This supplies `blockFrom->nTime` for the PoS kernel fallback.
+
+#### What txindex is used for
+
+TxIndex is used for RPC/REST lookups such as `getrawtransaction` on older or spent transactions, not for staking.
 
 ## Key Observations
 
-1. **All kernel types use the same SignKey pubkey for the carrier** — the block-signing pubkey is always from the `destination` parameter (`"SignKey"` address), regardless of kernel type.
-2. **`vout[1]` is always OP_RETURN carrier** (never P2PK). `vout[2]` is the reward with the kernel's native script type. The timestamp appended to the carrier is **not needed for consensus** — `CheckBlockSignature` reads only 2 `GetOp` calls (OP_RETURN + pubkey) and ignores the 3rd push. The timestamp exists purely as a defensive measure against the v2 txid collision edge case (orphan + retry from same UTXO). See `agent/Txv2Coinstake.md`.
-3. **The `"SignKey"` address book entry** (with `AddressPurpose::SIGNKEY`) specifies the block-signing pubkey and is the sole carrier source. This is Blackcoin-specific — Peercoin uses a simple string label `"mintkey"` with no dedicated `AddressPurpose` enum value (Peercoin's `AddressPurpose` only has RECEIVE/SEND/REFUND). See `agent/P2PKMigration.md` for the full comparison.
-4. **`bMinterKey` flag removed** — all kernel types produce the same carrier + reward layout. **Input combining is universal** — all four supported kernel types combine same-type UTXOs matching `scriptPubKeyKernel`. Additionally, P2PKH kernels sweep legacy P2PK reward UTXOs (pre-carrier era) via `scriptPubKeyP2PK` gated by `combineP2PK` at `staking.cpp:399`. The `nTimeSmart` guard at `staking.cpp:427` prevents `bad-txns-time-earlier-than-input` consensus violations.
-5. **`COutPoint` comparison fix (June 29)** — the combining guard at `staking.cpp:414` was `pcoin.first->GetHash() != txNew.vin[0].prevout.hash`, which compared only the tx hash. This rejected **all** other outputs from the kernel's parent transaction — for example, an `optimizeutxoset` creating 42 identical P2WPKH outputs would only combine one with the kernel (others from the same tx were skipped). Fixed to compare the full outpoint: `COutPoint(pcoin.first->GetHash(), pcoin.second) != txNew.vin[0].prevout`. This affects all kernel types (P2PK, P2PKH, P2WPKH, P2TR).
-6. **`SCRIPT_VERIFY_NONE`** — unchanged. `VerifySignature` still passes `nullptr` witness.
-7. **`nTimeSmart` replaces `tx->nTime` in combining guard** (June 26 fix) — the input-combining loop at `staking.cpp:423-428` originally checked `pcoin.first->tx->nTime > txNew.nTime`. But for v2 transactions, `nTime` is never serialized and is always 0 on deserialization (transaction.h:233-236). The guard was a no-op. Fixed by using `pcoin.first->nTimeSmart` (block time for confirmed txs, matching `coin.nTime` from coins.cpp:129) instead.
-8. **`updatedBlockTip()` is a pure wake signal** — it sets `m_new_block_arrived = true` and notifies `cv_new_block`, but no longer performs any MTP or timing math.
-9. **Difficulty adjusts every block** (not at interval boundaries) — `CalculateNextTargetRequired` (`pow.cpp:54`) uses an exponential moving average formula: `bnNew *= ((nInterval-1)*nTargetSpacing + nActualSpacing*2) / ((nInterval+1)*nTargetSpacing)` where `nInterval = nTargetTimespan / nTargetSpacing = 960/64 = 15`. The `nActualSpacing` is `pindexLast->GetBlockTime() - pindexPrevPrev->GetBlockTime()` (time between last two PoS blocks). This runs for every block, so difficulty changes continuously, not in 15-block windows. `nTargetTimespan = 16 * 60` (16 minutes) is the smoothing window, not the adjustment interval.
-10. **BIP94 is NOT active** on Blackcoin mainnet or testnet — `consensus.enforce_BIP94 = false` for both (`chainparams.cpp:116, 351`). Only regtest has it enabled (`chainparams.cpp:559`). BIP94 is a timewarp-attack mitigation that constrains the first block of each difficulty period. The code exists but is disabled everywhere except regtest. `MAX_TIMEWARP = 600` (10 minutes) is defined in `consensus.h:31` but unused on production networks.
-11. **`optimizeutxoset` RPC** (`spend.cpp:351`) creates uniform UTXO outputs for staking. It selects all available coins (optionally filtered by `fromAddress`), calculates a fee, and creates as many outputs of the specified `amount` as possible via `CreateTransaction`. Change goes to the same address (`coin_control.destChange = dest`). Example: `optimizeutxoset <bech32-address> 250` creates N × 250 BLK P2WPKH outputs (if the address is P2WPKH) plus a change output. All outputs go to the same address, making them interchangeable for staking kernel selection. The output type is determined by the address format passed (Bech32 → P2WPKH, Bech32m → P2TR, legacy → P2PKH).
+1. **All kernel types use the same SignKey pubkey for the carrier** — the carrier pubkey comes from the `destination` parameter (`"SignKey"`), while the reward script comes from the kernel type.
+2. **`vout[1]` is always the OP_RETURN carrier** (new staking rewards no longer place P2PK there). `CheckBlockSignature()` reads only OP_RETURN plus the pubkey push and ignores the trailing timestamp push. The timestamp is a defensive txid-uniqueness measure for retrying from the same UTXO, not required by block-signature consensus.
+3. **`"SignKey"` address book entry**: `AddressPurpose::SIGNKEY` identifies the block-signing key carrier source. This is Blackcoin-specific; do not confuse it with the legacy address-book label used by other clients.
+4. **Input combining is current bidirectional P2PK/P2PKH logic**: all supported kernel types combine same-script outputs; P2PK/P2PKH kernels also combine the counterpart script for the same key via `scriptPubKeyAlt` / `combineAlt`. The old `combineP2PK` flag is gone.
+5. **Witness kernels are currently signature-verified**: `CheckProofOfStake()` passes the witness stack to `VerifyScript()` and enables SegWit/Taproot verification under their deployments. There is no pending Peercoin-style soft fork to add witness signature checking.
+6. **`SCRIPT_VERIFY_NONE` is not used** in current `CheckProofOfStake()`.
+7. **`COutPoint` combining check** compares the full outpoint, not just the parent transaction hash, so multiple outputs from the same transaction can be combined correctly.
+8. **`nTimeSmart` is used for the combining timestamp guard** because v2 transactions do not serialize `nTime`. For v2+ consensus coins, `Coin.nTime` is normalized to `0`; do not assume `Coin.nTime == block.nTime == wtx.nTimeSmart`.
+9. **`updatedBlockTip()` is a wake signal** — when not in IBD and staking is enabled, it sets `m_new_block_arrived` and notifies `cv_new_block`; sleep/window timing calculations live in `miner.cpp`.
+10. **Difficulty adjusts every block** using the exponential moving average in `CalculateNextTargetRequired()`; `nTargetTimespan` is a smoothing interval, not a delayed retarget schedule.
+11. **BIP94 (`enforce_BIP94`) is disabled on all configured networks** in current chain parameters; no current network enables it.
+12. **`optimizeutxoset` creates uniform staking outputs** (`src/wallet/rpc/spend.cpp`). It calculates the output count against `MAX_STANDARD_TX_WEIGHT` and rejects oversized plans (`nBytes >= max_vsize` or too many outputs) as well as no-output/fee cases before calling `CreateTransaction()`. The older claim that it lacks a standard-weight guard is no longer accurate.
+13. **BIP152 PoS compact-block prefill**: `CBlockHeaderAndShortTxIDs` prefills `vtx[1]` for PoS blocks so coinstakes do not require a `blocktxn` round-trip. `BlockConnected()` populates recent compact-block caches for validated PoS blocks. See `agent/CompactBlockFix.md`.
+14. **Duplicate staking with the same wallet on multiple nodes** remains a SignKey-specific consideration. Distinct non-HD wallet instances can generate different SignKey addresses and produce competing coinstakes from the same kernel UTXO. Use the same HD seed/wallet state carefully and avoid running the same non-HD wallet simultaneously on multiple nodes.
 
-**Bug:** The loop does not check `MAX_STANDARD_TX_WEIGHT` (400K). For large amounts with many inputs, `CreateTransaction` can produce a tx exceeding the weight limit, causing "Transaction too large" errors. **Fix:** calculate `maxOutsPerTx` from the weight limit and loop calling `CreateTransaction` in batches with `transmit=true`, chaining change outputs between iterations.
-12. **BIP152 compact block prefill fix (July 2)** — `blockencodings.cpp` constructor now prefills `vtx[1]` (coinstake) in addition to `vtx[0]` (marker) for PoS blocks. The coinstake is never in any peer's mempool, so short IDs always missed, forcing a `getblocktxn`→`blocktxn` round-trip on every PoS compact block. After the fix, PoS compact blocks are single-message (zero round-trips), matching how Bitcoin Core prefills the coinbase for PoW. Eliminates one round-trip per hop, reducing orphan rate. See `agent/CompactBlockFix.md`.
-13. **Duplicate staking edge case with SignKey (July 3)** — Running the same wallet on multiple nodes creates a new orphan class not present with the old P2PK carrier. Previously, `vout[1]` carried a P2PK pubkey derived from the kernel UTXO's key — deterministic per UTXO. With the non-deterministic SignKey design, each wallet instance independently resolves its own `"SignKey"` entry at startup (`PoSMiner` → `GetNewDestination` if not found). Two instances racing at startup each generate a different SignKey, producing **different coinstakes** from the same kernel UTXO (different carrier pubkey, different DER-encoded scriptSig). The kernel proof is identical (same `prevout`, same `nTimeTx`), so both pass `CheckProofOfStake`.
+## 11. Staker Timing (`PoSMiner` Loop)
 
-    There are two failure modes depending on timing:
-    - **Late loser:** The competing block connects before `ProcessBlockFound` runs (`miner.cpp:587`). `CheckProofOfStake` fails because the UTXO is already spent in `CoinsTip()`. The block is silently rejected with `LogError` — the wallet never sees it.
-    - **Near-simultaneous:** Both blocks reach `ProcessNewBlock` on competing forks before the fork resolves. Both connect. When the chain reorganizes, one fork wins. The loser shows in `walletconflicts` with negative confirmations.
+### 11.1 Wake and window calculation
 
-    Unlike the P2PK carrier era where duplicate instances produced identical coinstakes (same txid, detected by the network as duplicates), the non-deterministic SignKey design makes them different txs that race independently and create orphans. This only applies to **non-HD wallets or wallets that somehow have different SignKeys**; HD wallets sharing the same seed derive the same SignKey at `m/10'/0'/0'` and produce identical coinstakes (correctly rejected as duplicates). Warn users: **do not run the same wallet on multiple nodes simultaneously when staking** unless it is an HD wallet with the same seed.
+- `CWallet::updatedBlockTip()` sets `m_new_block_arrived` under `cv_block_mutex` and notifies `cv_new_block` when staking is enabled and the node is out of IBD.
+- `MsUntilNextWindow()` calculates milliseconds to the next 16-second boundary, advancing past the chain's Median Time Past (MTP), and returns at least 50 ms.
+- `SleepStaker()` checks `IsStakeClosing()` and `m_new_block_arrived` before waiting so a configured stop exits promptly.
 
-## 11. Staker Timing (PoSMiner Loop)
+### 11.2 `CreateNewBlock()` timer guard
 
-### 11.1 Design
+Inside the PoS branch of `CreateNewBlock()`:
 
-Staking timing now uses a single-responsibility design entirely contained in `miner.cpp`. 
+- `txCoinStake.nTime` reuses the masked `pblock->nTime` that was used for transaction selection.
+- If `nSearchTime <= pindexPrev->GetMedianTimePast()`, the function updates the search interval/tip state, sets `*pfPoSCancel = true`, and returns `nullptr`.
+- Otherwise it attempts `CreateCoinStake()` only when:
+  - `nSearchTime > m_last_coin_stake_search_time`, or
+  - `nSearchTime == m_last_coin_stake_search_time` and the tip hash changed.
+- After the attempt, it records the search time, tip hash, and interval.
 
-1. **Wake signal** from `CWallet::updatedBlockTip()` (`wallet/wallet.cpp`):
-   ```cpp
-   m_new_block_arrived.store(true);
-   cv_new_block.notify_one();
-   ```
-   The wallet acts purely as a trigger. It does not calculate sleep boundaries.
+This prevents repeated staking attempts inside the same 16-second boundary for the same tip.
 
-2. **Core timing primitive** (`miner.cpp`): `MsUntilNextWindow()`
-   Calculates the exact milliseconds until the next 16-second boundary, strictly advancing past the chain's Median Time Past (MTP).
+### 11.3 Sleep paths
 
-3. **Timer guard** inside `BlockAssembler::CreateNewBlock` (`miner.cpp:239`):
-   ```cpp
-   int64_t nSearchTime = txCoinStake.nTime;
-   if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
-       pwallet->m_last_coin_stake_search_time = nSearchTime;
-   }
-   ```
-   This blocks re-entry within the same 16-second boundary even if the staker is spuriously awoken.
-
-### 11.2 Sleep paths
-
-`PoSMiner()` uses two sleep paths:
+`PoSMiner()` uses period polling while not ready, and window-aligned sleeps during active staking:
 
 | Path | Sleep |
 |---|---|
-| Unsynced / Rescanning (`IsScanning()`) | 5000ms / 10000ms polling until synced/rescanned |
-| Failed coinstake (`fPoSCancel`) | `std::max(MsUntilNextWindow(..., mtp), pos_timio)` |
-| After successful block | `MsUntilNextWindow(..., mtp)` |
+| Locked / staking disabled / importing / scanning | 5000 ms polling |
+| No peers or initial block download | 10000 ms polling |
+| Low verification progress | 10000 ms polling |
+| No coinstake found (`fPoSCancel`) | `MsUntilNextWindow(..., pindexPrev->GetMedianTimePast())` |
+| After successful block | `MsUntilNextWindow(..., tipMtp)` |
+| Non-PoS fallback path | `pos_timio` |
 
-`pos_timio` acts as a CPU-throttling floor on failures:
+`pos_timio` is computed as:
+
 ```cpp
 pos_timio = gArgs.GetIntArg("-staketimio", DEFAULT_STAKETIMIO) + 30 * sqrt(vCoins.size());
 ```
 
-For full details, see `agent/SafetyBump.md`.
+## The `ExtractDestination` Hack (`addresstype.cpp`)
 
-## The ExtractDestination Hack (addresstype.cpp:67-74)
-
-Blackmore284 has a critical modification to `ExtractDestination` that bridges P2PK staking outputs to P2PKH address display:
+Current `ExtractDestination()` maps valid P2PK scripts to `PKHash` for address display and wallet compatibility:
 
 ```cpp
 // Blackcoin: Reinterpret P2PK scripts as PKHash
 if (!pubKey.IsValid())
     return false;
-addressRet = PKHash(pubKey);  // Converts P2PK → PKHash for display
+addressRet = PKHash(pubKey);
 return true;
 ```
 
-### Implications for P2PKH migration
+Current usage:
 
-**Current state (P2PK + hack)**:
-- Staking output: P2PK script (`<pubkey> OP_CHECKSIG`)
-- Wallet display: P2PKH address (via hack)
-- Inconsistency: Script is P2PK, address is P2PKH
+- New staking rewards use `vout[1] = OP_RETURN <SignKey pubkey> <timestamp>`.
+- `vout[2]` uses the kernel's reward type; a legacy P2PK kernel is automatically upgraded to P2PKH.
+- The `ExtractDestination` compatibility behavior remains useful for legacy P2PK UTXOs/rewards that still exist in the historical UTXO set and wallet history.
 
-**After OP_RETURN carrier fix**:
-- `vout[1]` = `OP_RETURN <pubkey> <timestamp>` (non-spendable carrier, ignored by wallet)
-- `vout[2]` = native kernel type (P2PK/P2PKH/P2WPKH/P2TR) — naturally displayed by wallet
-- `ExtractDestination` hack still needed for legacy P2PK reward UTXOs in the combining pool
+### Consensus verification note
 
-### Consensus verification impact
+`CheckBlockSignature()` currently accepts both:
 
-**Current `CheckBlockSignature` (validation.cpp:3872-3875)**:
-```cpp
-if (whichType == TxoutType::PUBKEY) {
-    std::vector<unsigned char>& vchPubKey = vSolutions[0];
-    return CPubKey(vchPubKey).Verify(block.GetHash(), block.vchBlockSig);
-}
-```
-This only accepts PUBKEY type. For P2PKH, it would need to recover the pubkey from a compact signature.
+1. `TxoutType::PUBKEY`: verifies the block signature directly against the pubkey in the script.
+2. OP_RETURN carrier: parses the first two pushes (`OP_RETURN`, pubkey), verifies the block signature against that pubkey, and ignores additional pushes.
 
-**Alternative: OP_RETURN mechanism (implemented)**:
-Instead of P2PKH in `vout[1]`, the existing OP_RETURN carrier path (`validation.cpp:3876-3893`) extracts the pubkey from `OP_RETURN <pubkey> [message]` and verifies against it. This is consensus-valid today — no fork needed. Regtest verification (see `agent/Txv2Coinstake.md` for full proof) confirms OP_RETURN carrier with timestamp works for all kernel/wallet combinations.
+The previous documentation claim that current `CheckBlockSignature()` only accepted `PUBKEY` and that P2PKH carrier support was still hypothetical was outdated. The OP_RETURN carrier path is implemented and is what current `CreateCoinStake()` emits.
 
 ## Peercoin Comparison
 
-### Key Differences
+| Component | Blackmore current | Peercoin |
+|---|---|---|
+| `ExtractDestination` | P2PK → PKHash for display/compatibility | P2PK → PKHash (same behavior) |
+| `SignBlock` location | `node/miner.cpp` | `validation.cpp` |
+| `CheckBlockSignature` | Accepts `PUBKEY` + OP_RETURN carrier | Accepts `PUBKEY` only |
+| Staking implementation | `wallet/staking.cpp` | `wallet/wallet.cpp` |
+| Staking label | `"SignKey"` with `AddressPurpose::SIGNKEY` | `"mintkey"` |
+| Carrier/witness handling | SignKey OP_RETURN carrier; native reward types; P2PK kernels auto-upgraded to P2PKH | Older `bMinterKey`/conversion behavior |
 
-| Component | Blackmore284 | Peercoin |
-|-----------|--------------|----------|
-| **ExtractDestination** | P2PK → PKHash for display | P2PK → PKHash (identical) |
-| **SignBlock location** | `node/miner.cpp:654-696` | `validation.cpp:4960-4985` |
-| **CheckBlockSignature** | Accepts PUBKEY + OP_RETURN | Accepts PUBKEY only (`validation.cpp:4994-5010`) |
-| **CreateCoinStake location** | `wallet/staking.cpp:252-524` | `wallet/wallet.cpp:3570-3966` |
-| **Staking label** | `"SignKey"` (with `AddressPurpose::SIGNKEY`) | `"mintkey"` |
-| **WITNESS handling** | Carrier + native type for all kernel types | Uses `bMinterKey` for WITNESS kernels (unchanged) |
+### CreateCoinStake differences
 
-### CheckBlockSignature Differences
+- **Blackmore current**: all supported kernel types use the SignKey OP_RETURN carrier; P2PK kernels produce P2PKH rewards; P2PKH/P2WPKH/P2TR rewards keep their native reward types.
+- **Peercoin**: retains older `bMinterKey`/P2PK conversion behavior in the reference comparison.
+- Output splitting: Blackmore uses a fixed 500 BLK split threshold (`2 * 250 BLK`), not the RFC28 security-level calculation used in Peercoin.
+- Fee handling: Blackmore coinstakes are free in the staking construction path compared with Peercoin's minimum-fee handling in the reference implementation.
 
-**Peercoin (`validation.cpp:4994-5010`)**:
-```cpp
-bool CheckBlockSignature(const CBlock& block)
-{
-    if (block.GetHash() == Params().GetConsensus().hashGenesisBlock)
-        return block.vchBlockSig.empty();
+### `ExtractDestination`
 
-    std::vector<valtype> vSolutions;
-    const CTxOut& txout = block.IsProofOfStake()? block.vtx[1]->vout[1] : block.vtx[0]->vout[0];
-
-    if (Solver(txout.scriptPubKey, vSolutions) != TxoutType::PUBKEY)
-        return false;
-
-    const valtype& vchPubKey = vSolutions[0];
-    CPubKey key(vchPubKey);
-    if (block.vchBlockSig.empty())
-        return false;
-    return key.Verify(block.GetHash(), block.vchBlockSig);
-}
-```
-
-**Blackmore284 (`validation.cpp:3860-3897`)** adds OP_RETURN carrier support — reads 2 `GetOp`s, ignores extra pushes (the timestamp). Peercoin only supports PUBKEY type.
-
-### CreateCoinStake Differences
-
-- **Blackmore284** (after June 2026 cleanup): All kernel types produce native reward type (no P2PK conversion). OP_RETURN carrier always emitted from SignKey.
-- **Peercoin**: Still converts PUBKEYHASH to P2PK; uses `bMinterKey` for WITNESS kernels (unchanged)
-- Output split: Peercoin uses RFC28 security level calculation; Blackmore284 uses simple 1000 COIN threshold
-- Fee handling: Peercoin calculates min fee; Blackmore284 coinstakes are free
-
-### ExtractDestination
-
-Both codebases have identical behavior for PUBKEY extraction (`P2PK → PKHash`). The Blackcoin comment explains the "why" but the code is the same.
+Both implementations map valid P2PK pubkeys to `PKHash` for display; Blackcoin's comment records the reason (compatibility with P2PK outputs used by the proof-of-stake history).
