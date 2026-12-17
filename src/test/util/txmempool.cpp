@@ -18,16 +18,10 @@ using node::NodeContext;
 
 CTxMemPool::Options MemPoolOptionsForTest(const NodeContext& node)
 {
-    // Blackcoin
-    CTxMemPool::Options mempool_opts{};
-    /*
+    // blackcoin: keep validation signals wired in tests (check_ratio left disabled)
     CTxMemPool::Options mempool_opts{
-        // Default to always checking mempool regardless of
-        // chainparams.DefaultConsistencyChecks for tests
-        .check_ratio = 1,
         .signals = node.validation_signals.get(),
     };
-    */
     const auto result{ApplyArgsManOptions(*node.args, ::Params(), mempool_opts)};
     Assert(result);
     return mempool_opts;

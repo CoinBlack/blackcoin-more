@@ -128,13 +128,20 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK(result.last_failed_block.IsNull());
         BOOST_CHECK_EQUAL(result.last_scanned_block, newTip->GetBlockHash());
         BOOST_CHECK_EQUAL(*result.last_scanned_height, newTip->nHeight);
-        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 100 * COIN);
+        // blackcoin: PoW block subsidy is 10000 BLK (2 blocks scanned = 20000 BLK)
+        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 20000 * COIN);
 
         {
             CBlockLocator locator;
             BOOST_CHECK(WalletBatch{wallet.GetDatabase()}.ReadBestBlock(locator));
             BOOST_CHECK(!locator.IsNull());
         }
+    }
+
+    // blackcoin: pruning is removed; unlink the older block file directly to simulate missing/corrupted block data.
+    {
+        const FlatFilePos old_pos = WITH_LOCK(cs_main, return oldTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(old_pos)));
     }
 
     // Verify ScanForWalletTransactions only picks transactions in the new block
@@ -155,7 +162,14 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK_EQUAL(result.last_failed_block, oldTip->GetBlockHash());
         BOOST_CHECK_EQUAL(result.last_scanned_block, newTip->GetBlockHash());
         BOOST_CHECK_EQUAL(*result.last_scanned_height, newTip->nHeight);
-        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 50 * COIN);
+        // blackcoin: PoW block subsidy is 10000 BLK (1 block scanned = 10000 BLK)
+        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 10000 * COIN);
+    }
+
+    // blackcoin: unlink the remaining block file directly to simulate missing/corrupted block data.
+    {
+        const FlatFilePos new_pos = WITH_LOCK(cs_main, return newTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(new_pos)));
     }
 
     // Verify ScanForWalletTransactions scans no blocks.
@@ -187,17 +201,11 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     CBlockIndex* newTip = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
 
-    // Blackcoin
-    /*
-    // Prune the older block file.
-    int file_number;
+    // blackcoin: pruning is removed; unlink the older block file directly to simulate missing/corrupted block data.
     {
-        LOCK(cs_main);
-        file_number = oldTip->GetBlockPos().nFile;
-        Assert(m_node.chainman)->m_blockman.PruneOneBlockFile(file_number);
+        const FlatFilePos old_pos = WITH_LOCK(cs_main, return oldTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(old_pos)));
     }
-    m_node.chainman->m_blockman.UnlinkPrunedFiles({file_number});
-    */
 
     // Verify importmulti RPC returns failure for a key whose creation time is
     // before the missing block, and success for a key whose creation time is
@@ -230,12 +238,13 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
         request.params.push_back(std::move(keys));
 
         UniValue response = importmulti().HandleRequest(request);
+        // blackcoin: matches backup.cpp message (no pruning mention, blackmored log)
         BOOST_CHECK_EQUAL(response.write(),
             strprintf("[{\"success\":false,\"error\":{\"code\":-1,\"message\":\"Rescan failed for key with creation "
                       "timestamp %d. There was an error reading a block from time %d, which is after or within %d "
                       "seconds of key creation, and could contain transactions pertaining to the key. As a result, "
                       "transactions and coins using this key may not appear in the wallet. This error could be caused "
-                      "by pruning or data corruption (see bitcoind log for details) and could be dealt with by "
+                      "by data corruption (see blackmored log for details) and could be dealt with by "
                       "downloading and rescanning the relevant blocks (see -reindex option and rescanblockchain "
                       "RPC).\"}},{\"success\":true}]",
                               0, oldTip->GetBlockTimeMax(), TIMESTAMP_WINDOW));
@@ -377,7 +386,8 @@ BOOST_FIXTURE_TEST_CASE(coin_mark_dirty_immature_credit, TestChain100Setup)
     // credit amount is calculated.
     wtx.MarkDirty();
     AddKey(wallet, coinbaseKey);
-    BOOST_CHECK_EQUAL(CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE), 50*COIN);
+    // blackcoin: PoW block subsidy is 10000 BLK
+    BOOST_CHECK_EQUAL(CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE), 10000*COIN);
 }
 
 static int64_t AddTx(ChainstateManager& chainman, CWallet& wallet, uint32_t lockTime, int64_t mockTime, int64_t blockTime)
@@ -426,9 +436,10 @@ BOOST_AUTO_TEST_CASE(ComputeTimeSmart)
     // min(block time, clock time).
     BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 4, 500, 390), 400);
 
-    // If there are future entries, new transaction should use time of the
-    // newest entry that is no more than 300 seconds ahead of the clock time.
-    BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 5, 50, 600), 300);
+    // blackcoin: ComputeTimeSmart tolerates future entries up to 16 seconds ahead (Blackcoin future drift),
+    // not Bitcoin's 300 seconds. Entries within 16s ahead are used; entries > 16s ahead are ignored.
+    BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 5, 290, 600), 300);
+    BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 6, 50, 600), 50);
 }
 
 void TestLoadWallet(const std::string& name, DatabaseFormat format, std::function<void(std::shared_ptr<CWallet>)> f)
@@ -610,9 +621,11 @@ public:
 BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
 {
     std::string coinbaseAddress = coinbaseKey.GetPubKey().GetID().ToString();
+    // blackcoin: regtest nCoinbaseMaturity=10 on a 101-block chain yields 91 mature coinbases of 10000 BLK each
+    const size_t initial_mature = 101 - Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
 
-    // Confirm ListCoins initially returns 1 coin grouped under coinbaseKey
-    // address.
+    // Confirm ListCoins initially returns all mature coinbase coins grouped
+    // under coinbaseKey address.
     std::map<CTxDestination, std::vector<COutput>> list;
     {
         LOCK(wallet->cs_wallet);
@@ -620,10 +633,10 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 1U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature);
 
-    // Check initial balance from one mature coinbase transaction.
-    BOOST_CHECK_EQUAL(50 * COIN, WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet).GetTotalAmount()));
+    // Check initial balance from mature coinbase transactions.
+    BOOST_CHECK_EQUAL(static_cast<CAmount>(initial_mature) * 10000 * COIN, WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet).GetTotalAmount()));
 
     // Add a transaction creating a change address, and confirm ListCoins still
     // returns the coin associated with the change address underneath the
@@ -636,12 +649,12 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature + 1);
 
-    // Lock both coins. Confirm number of available coins drops to 0.
+    // Lock all coins. Confirm number of available coins drops to 0.
     {
         LOCK(wallet->cs_wallet);
-        BOOST_CHECK_EQUAL(AvailableCoinsListUnspent(*wallet).Size(), 2U);
+        BOOST_CHECK_EQUAL(AvailableCoinsListUnspent(*wallet).Size(), initial_mature + 1);
     }
     for (const auto& group : list) {
         for (const auto& coin : group.second) {
@@ -661,7 +674,7 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature + 1);
 }
 
 void TestCoinsResult(ListCoinsTest& context, OutputType out_type, CAmount amount,
@@ -683,9 +696,9 @@ BOOST_FIXTURE_TEST_CASE(BasicOutputTypesTest, ListCoinsTest)
     std::map<OutputType, size_t> expected_coins_sizes;
     for (const auto& out_type : OUTPUT_TYPES) { expected_coins_sizes[out_type] = 0U; }
 
-    // Verify our wallet has one usable coinbase UTXO before starting
-    // This UTXO is a P2PK, so it should show up in the Other bucket
-    expected_coins_sizes[OutputType::UNKNOWN] = 1U;
+    // blackcoin: verify our wallet has the expected mature P2PK coinbase UTXOs before starting
+    // (regtest nCoinbaseMaturity=10 on a 101-block chain yields 91 mature P2PK UTXOs in the Other bucket)
+    expected_coins_sizes[OutputType::UNKNOWN] = 101 - Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
     CoinsResult available_coins = WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet));
     BOOST_CHECK_EQUAL(available_coins.Size(), expected_coins_sizes[OutputType::UNKNOWN]);
     BOOST_CHECK_EQUAL(available_coins.coins[OutputType::UNKNOWN].size(), expected_coins_sizes[OutputType::UNKNOWN]);
