@@ -1773,6 +1773,13 @@ void Chainstate::CheckForkWarningConditions()
         return;
     }
 
+    // The best invalid chain is checked against the last checkpoint when it is recorded. A checkpoint
+    // header that arrives later can rule it out too, so drop it then; the next invalid chain found
+    // takes its place.
+    if (m_chainman.m_best_invalid && m_chainman.ForksBelowLastCheckpoint(m_chainman.m_best_invalid)) {
+        m_chainman.m_best_invalid = nullptr;
+    }
+
     if (m_chainman.m_best_invalid && m_chainman.m_best_invalid->nChainWork > m_chain.Tip()->nChainWork + (GetBlockProof(*m_chain.Tip()) * 6)) {
         LogPrintf("%s: Warning: Found invalid chain at least ~6 blocks longer than our best chain.\nChain state database corruption likely.\n", __func__);
         SetfLargeWorkInvalidChainFound(true);
@@ -1785,9 +1792,7 @@ void Chainstate::CheckForkWarningConditions()
 void Chainstate::InvalidChainFound(CBlockIndex* pindexNew)
 {
     AssertLockHeld(cs_main);
-    if (!m_chainman.m_best_invalid || pindexNew->nChainWork > m_chainman.m_best_invalid->nChainWork) {
-        m_chainman.m_best_invalid = pindexNew;
-    }
+    m_chainman.MaybeUpdateBestInvalid(pindexNew);
     if (m_chainman.m_best_header != nullptr && m_chainman.m_best_header->GetAncestor(pindexNew->nHeight) == pindexNew) {
         m_chainman.m_best_header = m_chain.Tip();
     }
@@ -2993,8 +2998,8 @@ CBlockIndex* Chainstate::FindMostWorkChain()
             bool fMissingData = !(pindexTest->nStatus & BLOCK_HAVE_DATA);
             if (fFailedChain || fMissingData) {
                 // Candidate chain is not usable (either invalid or missing data)
-                if (fFailedChain && (m_chainman.m_best_invalid == nullptr || pindexNew->nChainWork > m_chainman.m_best_invalid->nChainWork)) {
-                    m_chainman.m_best_invalid = pindexNew;
+                if (fFailedChain) {
+                    m_chainman.MaybeUpdateBestInvalid(pindexNew);
                 }
                 CBlockIndex *pindexFailed = pindexNew;
                 // Remove the entire chain from the set.
@@ -4857,6 +4862,27 @@ void Chainstate::ClearBlockIndexCandidates()
     setBlockIndexCandidates.clear();
 }
 
+bool ChainstateManager::ForksBelowLastCheckpoint(const CBlockIndex* pindex)
+{
+    AssertLockHeld(cs_main);
+    if (!m_options.checkpoints_enabled) return false;
+    const CBlockIndex* checkpoint{m_blockman.GetLastCheckpoint(GetParams().Checkpoints())};
+    if (!checkpoint) return false;
+    return pindex->nHeight < checkpoint->nHeight || pindex->GetAncestor(checkpoint->nHeight) != checkpoint;
+}
+
+void ChainstateManager::MaybeUpdateBestInvalid(CBlockIndex* pindex)
+{
+    AssertLockHeld(cs_main);
+    if (m_best_invalid && ForksBelowLastCheckpoint(m_best_invalid)) {
+        m_best_invalid = nullptr;
+    }
+    if (pindex && !ForksBelowLastCheckpoint(pindex) &&
+        (!m_best_invalid || pindex->nChainWork > m_best_invalid->nChainWork)) {
+        m_best_invalid = pindex;
+    }
+}
+
 bool ChainstateManager::LoadBlockIndex()
 {
     AssertLockHeld(cs_main);
@@ -4885,8 +4911,8 @@ bool ChainstateManager::LoadBlockIndex()
                     chainstate->TryAddBlockIndexCandidate(pindex);
                 }
             }
-            if (pindex->nStatus & BLOCK_FAILED_MASK && (!m_best_invalid || pindex->nChainWork > m_best_invalid->nChainWork)) {
-                m_best_invalid = pindex;
+            if (pindex->nStatus & BLOCK_FAILED_MASK) {
+                MaybeUpdateBestInvalid(pindex);
             }
             if (pindex->IsValid(BLOCK_VALID_TREE) && (m_best_header == nullptr || CBlockIndexWorkComparator()(m_best_header, pindex)))
                 m_best_header = pindex;
