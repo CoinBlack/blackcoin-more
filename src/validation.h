@@ -919,6 +919,11 @@ private:
 
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
 
+    //! Whether an invalid block's chain left the main chain before the last checkpoint. Such a
+    //! chain can never be followed, so it is not counted as the best invalid chain: its work would
+    //! otherwise raise the large-work fork warning for good, since its blocks stay in the index.
+    bool ForksBelowLastCheckpoint(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     /** The last header for which a headerTip notification was issued. */
     CBlockIndex* m_last_notified_header GUARDED_BY(GetMutex()){nullptr};
 

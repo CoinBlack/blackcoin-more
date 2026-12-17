@@ -3,6 +3,7 @@
 ## v28.4.2 (2026-12-15)
 - **Checkpoints & chain data:**
   - Updated hardened Protocol V3.2 checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData` on mainnet (`6132000`) and testnet (`3056000`), and enforced hardened checkpoints in `AcceptBlockHeader()` so peers on pre-V3.2 forks are disconnected and discouraged immediately during header sync
+  - Ignored invalid chains that fork below the last checkpoint in the large-work fork warning, so nodes upgraded from v28.4.1 with the pre-V3.2 fork's headers in their block index no longer warn "We do not appear to fully agree with our peers!" on every block
 - **Validation & mempool:**
   - Enforced PoW/PoS `nBits` bounds and post-V2 stake timestamp masking in `HasValidProofOfWork()`, validated PoS/PoW header rules against block bodies, and fixed `PermittedDifficultyTransition()` for single-block PoS difficulty jumps and compact-rounded `posLimitV2` (eliminating IBD header presync stalls)
   - Normalized `coin.nTime` to `0` for v2+ transactions, guarded remaining `tx.nTime` reads (`CheckBlock()`, `GetMaxTransactionTime()`, `BlockAssembler`) to v1 transactions only, and enforced coinbase maturity and minimum fee using block time under Protocol V3.2
