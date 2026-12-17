@@ -19,6 +19,7 @@
 #include <wallet/rpc/util.h>
 #include <wallet/receive.h>
 #include <wallet/spend.h>
+#include <wallet/staking.h>
 #include <wallet/wallet.h>
 
 #include <univalue.h>
@@ -371,6 +372,11 @@ RPCHelpMan optimizeutxoset()
 
     if (!IsValidDestination(dest)) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, std::string("Invalid Blackcoin address: ") + address);
+    }
+
+    // blackcoin: reject address types that CreateCoinStake() cannot use as PoS kernels
+    if (!IsStakingSupportedScript(GetScriptForDestination(dest))) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Address type is not supported for staking (use legacy, bech32, or bech32m)");
     }
 
     coin_control.destChange = dest;

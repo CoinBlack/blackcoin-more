@@ -215,10 +215,18 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     coinbaseTx.vout.resize(1);
 
     // Proof-of-work block
-    if (!pwallet) {
+    if (!pwallet && !m_options.pos_block_time) {
         pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), false);
         coinbaseTx.vout[0].scriptPubKey = scriptPubKeyIn;
         coinbaseTx.vout[0].nValue = nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus());
+    } else if (!pwallet && m_options.pos_block_time) {
+        // blackcoin: external PoS template (e.g. checkkernel): set PoS nBits, empty PoS
+        // coinbase output, masked nTime, and BLOCK_PROOF_OF_STAKE flag so callers receive
+        // a PoS-shaped template rather than a PoW coinbase/difficulty skeleton.
+        pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), true);
+        coinbaseTx.vout[0].SetEmpty();
+        coinbaseTx.nTime = pblock->nTime;
+        pblock->nFlags = CBlockIndex::BLOCK_PROOF_OF_STAKE;
     }
 
     // Proof-of-stake block
@@ -302,9 +310,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
 
     // Fill in header
     pblock->hashPrevBlock  = pindexPrev->GetBlockHash();
-    if (!pblock->IsProofOfStake())
+    if (!pblock->IsProofOfStake() && !m_options.pos_block_time)
         pblock->nTime = std::max(pindexPrev->GetMedianTimePast()+1, GetMaxTransactionTime(pblock));
-    if (!pblock->IsProofOfStake())
+    if (!pblock->IsProofOfStake() && !m_options.pos_block_time)
         UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
     pblock->nNonce         = 0;
     pblocktemplate->vTxSigOpsCost[0] = WITNESS_SCALE_FACTOR * GetLegacySigOpCount(*pblock->vtx[0]);
@@ -747,32 +755,14 @@ void PoSMiner(CWallet *pwallet)
     unsigned int pos_timio;
     {
         LOCK2(pwallet->cs_wallet, cs_main);
-        const std::string label = "SignKey";
-        bool found = false;
-        pwallet->ForEachAddrBookEntry([&](const CTxDestination& _dest, const std::string& _label, bool _is_change, const std::optional<wallet::AddressPurpose>& _purpose) {
-            if (found || _is_change) return;
-            if (_label == label && _purpose && *_purpose == wallet::AddressPurpose::SIGNKEY) {
-                dest = _dest;
-                found = true;
-            }
-        });
-
-        if (!std::get_if<CNoDestination>(&dest) && !std::holds_alternative<PKHash>(dest)) {
-            pwallet->SetAddressBook(dest, "", wallet::AddressPurpose::RECEIVE);
-            dest = CNoDestination();
+        // blackcoin: use shared SignKey lookup/creation helper (strictly legacy PKHash)
+        auto signkey_res = wallet::GetOrCreateSignKey(*pwallet);
+        if (!signkey_res) {
+            pwallet->WalletLogPrintf("Error in PoSMiner: could not obtain SignKey (%s)\n", util::ErrorString(signkey_res).original);
+            pwallet->m_enabled_staking = false;
+            return;
         }
-
-        if (std::get_if<CNoDestination>(&dest)) {
-            // create signkey address
-            auto op_dest = pwallet->GetNewDestination(OutputType::LEGACY, label);
-            if (!op_dest) {
-                pwallet->WalletLogPrintf("Error in PoSMiner: Keypool ran out (could not create SignKey), please call keypoolrefill before restarting staking\n");
-                pwallet->m_enabled_staking = false;
-                return;
-            }
-            dest = *op_dest;
-            pwallet->SetAddressBook(dest, label, wallet::AddressPurpose::SIGNKEY);
-        } // blackcoin: signkey
+        dest = *signkey_res;
 
         std::vector<std::pair<const CWalletTx*, unsigned int> > vCoins;
         CCoinControl coincontrol;

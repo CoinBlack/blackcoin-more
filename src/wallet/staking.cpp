@@ -64,6 +64,65 @@ void StopStake(CWallet& wallet) {
     }
 }
 
+bool IsStakingSupportedKernelType(TxoutType whichType)
+{
+    // blackcoin: single source of truth for PoS kernel script types supported by CreateCoinStake()
+    return whichType == TxoutType::PUBKEY ||
+           whichType == TxoutType::PUBKEYHASH ||
+           whichType == TxoutType::WITNESS_V0_KEYHASH ||
+           whichType == TxoutType::WITNESS_V1_TAPROOT;
+}
+
+bool IsStakingSupportedScript(const CScript& scriptPubKey)
+{
+    std::vector<std::vector<unsigned char>> vSolutions;
+    return IsStakingSupportedKernelType(Solver(scriptPubKey, vSolutions));
+}
+
+util::Result<CTxDestination> GetOrCreateSignKey(CWallet& wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    // blackcoin: shared SignKey lookup/creation for PoSMiner and checkkernel.
+    // CreateCoinStake() requires a legacy PKHash SignKey; untag any stale non-PKHash
+    // SIGNKEY entries back to RECEIVE instead of reusing or leaving them behind.
+    const std::string label = "SignKey";
+    CTxDestination dest;
+    bool found = false;
+    std::vector<CTxDestination> stale_signkeys;
+    wallet.ForEachAddrBookEntry([&](const CTxDestination& _dest, const std::string& _label, bool _is_change, const std::optional<AddressPurpose>& _purpose) {
+        if (_is_change) return;
+        if (_label == label && _purpose && *_purpose == AddressPurpose::SIGNKEY) {
+            if (std::holds_alternative<PKHash>(_dest)) {
+                if (!found) {
+                    dest = _dest;
+                    found = true;
+                }
+            } else {
+                stale_signkeys.push_back(_dest);
+            }
+        }
+    });
+
+    for (const CTxDestination& stale_dest : stale_signkeys) {
+        wallet.SetAddressBook(stale_dest, "", AddressPurpose::RECEIVE);
+    }
+
+    if (found) {
+        return dest;
+    }
+
+    if (!wallet.IsLocked()) {
+        wallet.TopUpKeyPool();
+    }
+
+    auto op_dest = wallet.GetNewDestination(OutputType::LEGACY, label);
+    if (!op_dest) {
+        return op_dest;
+    }
+    wallet.SetAddressBook(*op_dest, label, AddressPurpose::SIGNKEY);
+    return *op_dest;
+}
+
 uint64_t GetStakeWeight(const CWallet& wallet)
 {
     LOCK(wallet.cs_wallet);
@@ -158,6 +217,10 @@ void AvailableCoinsForStaking(const CWallet& wallet,
                 continue;
 
             if (wallet.IsSpent(outpoint))
+                continue;
+
+            // blackcoin: exclude script types that CreateCoinStake() cannot use as PoS kernels
+            if (!IsStakingSupportedScript(output.scriptPubKey))
                 continue;
 
             isminetype mine = wallet.IsMine(output);
@@ -321,7 +384,7 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
                 scriptPubKeyKernel = pcoin.first->tx->vout[pcoin.second].scriptPubKey;
                 whichType = Solver(scriptPubKeyKernel, vSolutions);
 
-                if (whichType != TxoutType::PUBKEY && whichType != TxoutType::PUBKEYHASH && whichType != TxoutType::WITNESS_V0_KEYHASH && whichType != TxoutType::WITNESS_V1_TAPROOT)
+                if (!IsStakingSupportedKernelType(whichType))
                 {
                     LogPrint(BCLog::COINSTAKE, "[%s] CreateCoinStake: no support for kernel type=%s\n", wallet.GetName(), GetTxnOutputType(whichType));
                     break;  // only support pay to public key and pay to address and pay to witness keyhash
