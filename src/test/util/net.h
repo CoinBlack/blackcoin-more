@@ -87,6 +87,8 @@ struct ConnmanTestMsg : public CConnman {
 
     bool AlreadyConnectedPublic(const CAddress& addr) { return AlreadyConnectedToAddress(addr); };
 
+    std::pair<CAddress, NodeSeconds> SelectFeelerAddressPublic() { return SelectFeelerAddress(); }; // blackcoin: -blockunknownservices
+
     CNode* ConnectNodePublic(PeerManager& peerman, const char* pszDest, ConnectionType conn_type)
         EXCLUSIVE_LOCKS_REQUIRED(!m_unused_i2p_sessions_mutex);
 };

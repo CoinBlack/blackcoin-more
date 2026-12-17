@@ -77,9 +77,10 @@ MAX_OP_RETURN_RELAY = 223
 DEFAULT_MEMPOOL_EXPIRY_HOURS = 336  # hours
 
 MAGIC_BYTES = {
-    "mainnet": b"\xf9\xbe\xb4\xd9",   # mainnet
-    "testnet3": b"\x0b\x11\x09\x07",  # testnet3
-    "regtest": b"\xfa\xbf\xb5\xda",   # regtest
+    "mainnet": b"\x70\x35\x22\x05",   # mainnet
+    "testnet3": b"\xcd\xf2\xc0\xef",  # testnet3
+    "testnet4": b"\x2d\x27\x4d\x39",  # testnet4
+    "regtest": b"\x70\x35\x22\x06",   # regtest
     "signet": b"\x0a\x03\xcf\x40",    # signet
 }
 
@@ -584,9 +585,13 @@ class CTransaction:
             self.hash = tx.hash
             self.wit = copy.deepcopy(tx.wit)
 
+    def _has_legacy_time(self):
+        # Match C++ static_cast<int32_t>(tx.version) < 2 (includes high-bit versions 0x80000000-0xffffffff)
+        return self.version < 2 or self.version >= 0x80000000
+
     def deserialize(self, f):
         self.version = int.from_bytes(f.read(4), "little")
-        if self.nVersion < 2:
+        if self._has_legacy_time():
             self.nTime = int.from_bytes(f.read(4), "little")
         self.vin = deser_vector(f, CTxIn)
         flags = 0
@@ -611,7 +616,7 @@ class CTransaction:
     def serialize_without_witness(self):
         r = b""
         r += self.version.to_bytes(4, "little")
-        if self.nVersion < 2:
+        if self._has_legacy_time():
             r += self.nTime.to_bytes(4, "little")
         r += ser_vector(self.vin)
         r += ser_vector(self.vout)
@@ -625,7 +630,7 @@ class CTransaction:
             flags |= 1
         r = b""
         r += self.version.to_bytes(4, "little")
-        if self.nVersion < 2:
+        if self._has_legacy_time():
             r += self.nTime.to_bytes(4, "little")
         if flags:
             dummy = []
