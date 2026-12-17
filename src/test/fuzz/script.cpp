@@ -157,8 +157,18 @@ FUZZ_TARGET(script, .init = initialize_script)
         if (!std::get_if<PubKeyDestination>(&tx_destination_1)) {
             // Only try to round trip non-pubkey destinations since PubKeyDestination has no encoding
             Assert(dest.empty() != valid);
-            Assert(tx_destination_1 == DecodeDestination(encoded_dest));
-            Assert(valid == IsValidDestinationString(encoded_dest));
+            // blackcoin: DecodeDestination() rejects WitnessUnknown and PayToAnchor (v1 2-byte)
+            // while EncodeDestination() remains intact for historical/on-chain display.
+            const bool expect_decode_roundtrip =
+                !std::holds_alternative<WitnessUnknown>(tx_destination_1) &&
+                !std::holds_alternative<PayToAnchor>(tx_destination_1);
+            if (expect_decode_roundtrip) {
+                Assert(tx_destination_1 == DecodeDestination(encoded_dest));
+                Assert(valid == IsValidDestinationString(encoded_dest));
+            } else {
+                Assert(!IsValidDestination(DecodeDestination(encoded_dest)));
+                Assert(!IsValidDestinationString(encoded_dest));
+            }
         }
 
         (void)(tx_destination_1 < tx_destination_2);

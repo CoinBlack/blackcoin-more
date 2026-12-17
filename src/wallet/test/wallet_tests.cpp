@@ -1368,5 +1368,66 @@ BOOST_FIXTURE_TEST_CASE(checkkernel_mtp_guard_and_pos_template, TestChain100Setu
     RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
+// blackcoin: verify LegacyScriptPubKeyMan::MigrateToDescriptor() emits a parseable raw(...)
+// descriptor (not unparseable addr(...)) for watch-only WitnessUnknown scripts on both
+// mixed legacy wallets (out.watch_descs) and watch-only legacy wallets (out.desc_spkms).
+BOOST_FIXTURE_TEST_CASE(migrate_legacy_watchonly_unknown_witness_script, TestingSetup)
+{
+    const CScript v14_script = GetScriptForDestination(WitnessUnknown{14U, std::vector<unsigned char>(32, 0x42)});
+    const std::string expected_prefix = "raw(" + HexStr(v14_script) + ")#";
+
+    // 1. Mixed legacy wallet (private keys enabled -> watch-only scripts emitted to out.watch_descs)
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        LOCK(wallet.cs_wallet);
+        auto legacy_spkm = wallet.GetOrCreateLegacyScriptPubKeyMan();
+        BOOST_REQUIRE(legacy_spkm->SetupGeneration(true));
+        {
+            LOCK(legacy_spkm->cs_KeyStore);
+            BOOST_REQUIRE(legacy_spkm->AddWatchOnly(v14_script, /*nCreateTime=*/1));
+        }
+
+        auto migrated = legacy_spkm->MigrateToDescriptor();
+        BOOST_REQUIRE(migrated.has_value());
+        bool found_raw = false;
+        for (const auto& [desc_str, _time] : migrated->watch_descs) {
+            if (desc_str.rfind(expected_prefix, 0) == 0) {
+                FlatSigningProvider provider;
+                std::string parse_err;
+                BOOST_CHECK(Parse(desc_str, provider, parse_err, /*require_checksum=*/true) != nullptr);
+                found_raw = true;
+            }
+        }
+        BOOST_CHECK(found_raw);
+    }
+
+    // 2. Watch-only legacy wallet (WALLET_FLAG_DISABLE_PRIVATE_KEYS -> emitted to out.desc_spkms)
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        auto legacy_spkm = wallet.GetOrCreateLegacyScriptPubKeyMan();
+        {
+            LOCK(legacy_spkm->cs_KeyStore);
+            BOOST_REQUIRE(legacy_spkm->AddWatchOnly(v14_script, /*nCreateTime=*/1));
+        }
+
+        auto migrated = legacy_spkm->MigrateToDescriptor();
+        BOOST_REQUIRE(migrated.has_value());
+        bool found_raw = false;
+        for (const auto& spkm : migrated->desc_spkms) {
+            std::string desc_str;
+            BOOST_REQUIRE(spkm->GetDescriptorString(desc_str, /*priv=*/false));
+            if (desc_str.rfind(expected_prefix, 0) == 0) {
+                FlatSigningProvider provider;
+                std::string parse_err;
+                BOOST_CHECK(Parse(desc_str, provider, parse_err, /*require_checksum=*/true) != nullptr);
+                found_raw = true;
+            }
+        }
+        BOOST_CHECK(found_raw);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

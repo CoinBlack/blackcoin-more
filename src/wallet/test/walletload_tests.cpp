@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
+#include <key_io.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
 #include <test/util/logging.h>
@@ -208,6 +209,51 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_ckey, TestingSetup)
         std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", CreateMockableWalletDatabase(records)));
         BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::CORRUPT);
     }
+}
+
+// blackcoin: verify LoadWallet() skips unsupported unknown-witness address-book records
+// (NAME, PURPOSE, DESTDATA) without failing, without polluting m_address_book with CNoDestination{},
+// and without deleting the underlying DB rows.
+BOOST_FIXTURE_TEST_CASE(wallet_load_ignores_unsupported_witness_address_book, TestingSetup)
+{
+    const CTxDestination unsupported_dest{WitnessUnknown{14U, std::vector<unsigned char>(32, 0x42)}};
+    const std::string unsupported_v14 = EncodeDestination(unsupported_dest);
+    BOOST_REQUIRE(!unsupported_v14.empty());
+    BOOST_REQUIRE(!IsValidDestination(DecodeDestination(unsupported_v14)));
+
+    const CTxDestination valid_dest{WitnessV0KeyHash{uint160{std::vector<unsigned char>(20, 0x11)}}};
+    const std::string valid_addr = EncodeDestination(valid_dest);
+    BOOST_REQUIRE(IsValidDestination(DecodeDestination(valid_addr)));
+
+    std::unique_ptr<WalletDatabase> database = CreateMockableWalletDatabase();
+    {
+        WalletBatch batch(*database, false);
+        BOOST_REQUIRE(batch.WriteName(unsupported_v14, "qq_v14_label"));
+        BOOST_REQUIRE(batch.WritePurpose(unsupported_v14, "send"));
+        BOOST_REQUIRE(batch.WriteAddressPreviouslySpent(unsupported_dest, true));
+        BOOST_REQUIRE(batch.WriteName(valid_addr, "valid_label"));
+        BOOST_REQUIRE(batch.WritePurpose(valid_addr, "receive"));
+    }
+
+    const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+    BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::LOAD_OK);
+
+    {
+        LOCK(wallet->cs_wallet);
+        // Unsupported v14 records must not collapse onto CNoDestination{}
+        BOOST_CHECK(wallet->m_address_book.find(CNoDestination{}) == wallet->m_address_book.end());
+        // Valid address-book entry must still load normally
+        const auto* entry = wallet->FindAddressBookEntry(valid_dest);
+        BOOST_REQUIRE(entry);
+        BOOST_CHECK_EQUAL(entry->GetLabel(), "valid_label");
+        BOOST_CHECK(entry->purpose && *entry->purpose == AddressPurpose::RECEIVE);
+    }
+
+    // Raw DB records for the unsupported address must remain untouched on disk (non-destructive)
+    const auto& records = GetMockableDatabase(*wallet).m_records;
+    BOOST_CHECK(records.count(MakeSerializeData(DBKeys::NAME, unsupported_v14)) == 1U);
+    BOOST_CHECK(records.count(MakeSerializeData(DBKeys::PURPOSE, unsupported_v14)) == 1U);
+    BOOST_CHECK(records.count(MakeSerializeData(DBKeys::DESTDATA, unsupported_v14, std::string{"used"})) == 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

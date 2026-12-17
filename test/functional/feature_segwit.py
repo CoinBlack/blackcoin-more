@@ -31,6 +31,7 @@ from test_framework.script import (
     OP_0,
     OP_1,
     OP_DROP,
+    OP_RETURN,
     OP_TRUE,
 )
 from test_framework.script_util import (
@@ -113,13 +114,13 @@ class SegWitTest(BitcoinTestFramework):
         self.sync_all()
 
     def success_mine(self, node, txid, sign, redeem_script=""):
-        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.998"), sign, redeem_script)
+        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("9999.998"), sign, redeem_script)
         block = self.generate(node, 1)
         assert_equal(len(node.getblock(block[0])["tx"]), 2)
         self.sync_blocks()
 
     def fail_accept(self, node, error_msg, txid, sign, redeem_script=""):
-        assert_raises_rpc_error(-26, error_msg, send_to_witness, use_p2wsh=1, node=node, utxo=getutxo(txid), pubkey=self.pubkey[0], encode_p2sh=False, amount=Decimal("49.998"), sign=sign, insert_redeem_script=redeem_script)
+        assert_raises_rpc_error(-26, error_msg, send_to_witness, use_p2wsh=1, node=node, utxo=getutxo(txid), pubkey=self.pubkey[0], encode_p2sh=False, amount=Decimal("9999.998"), sign=sign, insert_redeem_script=redeem_script)
 
     def run_test(self):
         self.generate(self.nodes[0], 161)  # block 161
@@ -182,15 +183,16 @@ class SegWitTest(BitcoinTestFramework):
         for _ in range(5):
             for n in range(3):
                 for v in range(2):
-                    wit_ids[n][v].append(send_to_witness(v, self.nodes[0], find_spendable_utxo(self.nodes[0], 50), self.pubkey[n], False, Decimal("49.999")))
-                    p2sh_ids[n][v].append(send_to_witness(v, self.nodes[0], find_spendable_utxo(self.nodes[0], 50), self.pubkey[n], True, Decimal("49.999")))
+                    # blackcoin: PoW coinbase subsidy is 10000 BLK (not Bitcoin's 50 BTC)
+                    wit_ids[n][v].append(send_to_witness(v, self.nodes[0], find_spendable_utxo(self.nodes[0], 10000), self.pubkey[n], False, Decimal("9999.999")))
+                    p2sh_ids[n][v].append(send_to_witness(v, self.nodes[0], find_spendable_utxo(self.nodes[0], 10000), self.pubkey[n], True, Decimal("9999.999")))
 
         self.generate(self.nodes[0], 1)  # block 163
 
         # Make sure all nodes recognize the transactions as theirs
-        assert_equal(self.nodes[0].getbalance(), balance_presetup - 60 * 50 + 20 * Decimal("49.999") + 50)
-        assert_equal(self.nodes[1].getbalance(), 20 * Decimal("49.999"))
-        assert_equal(self.nodes[2].getbalance(), 20 * Decimal("49.999"))
+        assert_equal(self.nodes[0].getbalance(), balance_presetup - 60 * 10000 + 20 * Decimal("9999.999") + 10000)
+        assert_equal(self.nodes[1].getbalance(), 20 * Decimal("9999.999"))
+        assert_equal(self.nodes[2].getbalance(), 20 * Decimal("9999.999"))
 
         self.log.info("Verify unsigned p2sh witness txs without a redeem script are invalid")
         self.fail_accept(self.nodes[2], "mandatory-script-verify-flag-failed (Operation not valid with the current stack size)", p2sh_ids[NODE_2][P2WPKH][1], sign=False)
@@ -200,10 +202,10 @@ class SegWitTest(BitcoinTestFramework):
 
         self.log.info("Verify witness txs are mined as soon as segwit activates")
 
-        send_to_witness(1, self.nodes[2], getutxo(wit_ids[NODE_2][P2WPKH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("49.998"), sign=True)
-        send_to_witness(1, self.nodes[2], getutxo(wit_ids[NODE_2][P2WSH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("49.998"), sign=True)
-        send_to_witness(1, self.nodes[2], getutxo(p2sh_ids[NODE_2][P2WPKH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("49.998"), sign=True)
-        send_to_witness(1, self.nodes[2], getutxo(p2sh_ids[NODE_2][P2WSH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("49.998"), sign=True)
+        send_to_witness(1, self.nodes[2], getutxo(wit_ids[NODE_2][P2WPKH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("9999.998"), sign=True)
+        send_to_witness(1, self.nodes[2], getutxo(wit_ids[NODE_2][P2WSH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("9999.998"), sign=True)
+        send_to_witness(1, self.nodes[2], getutxo(p2sh_ids[NODE_2][P2WPKH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("9999.998"), sign=True)
+        send_to_witness(1, self.nodes[2], getutxo(p2sh_ids[NODE_2][P2WSH][0]), self.pubkey[0], encode_p2sh=False, amount=Decimal("9999.998"), sign=True)
 
         assert_equal(len(self.nodes[2].getrawmempool()), 4)
         blockhash = self.generate(self.nodes[2], 1)[0]  # block 165 (first block with new rules)
@@ -260,7 +262,7 @@ class SegWitTest(BitcoinTestFramework):
         #                      tx2 (segwit input, paying to a non-segwit output) ->
         #                      tx3 (non-segwit input, paying to a non-segwit output).
         # tx1 is allowed to appear in the block, but no others.
-        txid1 = send_to_witness(1, self.nodes[0], find_spendable_utxo(self.nodes[0], 50), self.pubkey[0], False, Decimal("49.996"))
+        txid1 = send_to_witness(1, self.nodes[0], find_spendable_utxo(self.nodes[0], 10000), self.pubkey[0], False, Decimal("9999.996"))
         assert txid1 in self.nodes[0].getrawmempool()
 
         tx1_hex = self.nodes[0].gettransaction(txid1)['hex']
@@ -276,7 +278,7 @@ class SegWitTest(BitcoinTestFramework):
         # Now create tx2, which will spend from txid1.
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(int(txid1, 16), 0), b''))
-        tx.vout.append(CTxOut(int(49.99 * COIN), CScript([OP_TRUE, OP_DROP] * 15 + [OP_TRUE])))
+        tx.vout.append(CTxOut(int(Decimal("9999.99") * COIN), CScript([OP_TRUE, OP_DROP] * 15 + [OP_TRUE])))
         tx2_hex = self.nodes[0].signrawtransactionwithwallet(tx.serialize().hex())['hex']
         txid2 = self.nodes[0].sendrawtransaction(tx2_hex)
         tx = tx_from_hex(tx2_hex)
@@ -292,7 +294,7 @@ class SegWitTest(BitcoinTestFramework):
         # Now create tx3, which will spend from txid2
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(int(txid2, 16), 0), b""))
-        tx.vout.append(CTxOut(int(49.95 * COIN), CScript([OP_TRUE, OP_DROP] * 15 + [OP_TRUE])))  # Huge fee
+        tx.vout.append(CTxOut(int(Decimal("9999.95") * COIN), CScript([OP_TRUE, OP_DROP] * 15 + [OP_TRUE])))  # Huge fee
         tx.calc_sha256()
         txid3 = self.nodes[0].sendrawtransaction(hexstring=tx.serialize().hex(), maxfeerate=0)
         assert tx.wit.is_null()
@@ -314,6 +316,36 @@ class SegWitTest(BitcoinTestFramework):
 
         # Mine a block to clear the gbt cache again.
         self.generate(self.nodes[0], 1)
+
+        # blackcoin: verify unknown witness version / non-32-byte v1 decode rejection,
+        # raw unknown-witness decoderawtransaction display, and 32-byte v1 Taproot acceptance
+        # on both descriptor and legacy wallets.
+        v1_addr = program_to_witness(1, [3, 5])
+        assert_raises_rpc_error(-5, f"Invalid Blackcoin address: {v1_addr}", self.nodes[0].createrawtransaction, [getutxo(txid1)], {v1_addr: 1})
+        v1_val = self.nodes[0].validateaddress(v1_addr)
+        assert_equal(v1_val['isvalid'], False)
+        assert_equal(v1_val['error'], "Invalid Bech32 v1 address program size (2 bytes), expected 32")
+
+        v14_addr = program_to_witness(14, [0x42] * 32)
+        assert_raises_rpc_error(-5, f"Invalid Blackcoin address: {v14_addr}", self.nodes[0].createrawtransaction, [getutxo(txid1)], {v14_addr: 1})
+        v14_val = self.nodes[0].validateaddress(v14_addr)
+        assert_equal(v14_val['isvalid'], False)
+        assert_equal(v14_val['error'], "Unsupported Bech32 witness version 14 (only v0 and v1 are supported)")
+
+        raw_v1_tx = CTransaction()
+        raw_v1_tx.vin.append(CTxIn(COutPoint(int(txid1, 16), 0)))
+        raw_v1_tx.vout.append(CTxOut(COIN, CScript([OP_1, bytes([3, 5])])))
+        v1_decoded = self.nodes[1].decoderawtransaction(raw_v1_tx.serialize().hex())
+        assert_equal(v1_decoded['vout'][0]['scriptPubKey']['address'], v1_addr)
+        assert_equal(v1_decoded['vout'][0]['scriptPubKey']['hex'], "51020305")
+        assert_equal(v1_decoded['vout'][0]['scriptPubKey']['type'], "witness_unknown")
+        assert v1_decoded['vout'][0]['scriptPubKey']['desc'].startswith("raw(51020305)#")
+
+        v1_taproot_addr = program_to_witness(1, [3] * 32)
+        v1_taproot_tx = self.nodes[0].createrawtransaction([getutxo(txid1)], {v1_taproot_addr: 1})
+        v1_taproot_decoded = self.nodes[1].decoderawtransaction(v1_taproot_tx)
+        assert_equal(v1_taproot_decoded['vout'][0]['scriptPubKey']['address'], v1_taproot_addr)
+        assert_equal(v1_taproot_decoded['vout'][0]['scriptPubKey']['type'], "witness_v1_taproot")
 
         if not self.options.descriptors:
             self.log.info("Verify behaviour of importaddress and listunspent")
@@ -554,12 +586,28 @@ class SegWitTest(BitcoinTestFramework):
             self.mine_and_test_listunspent(solvable_anytime, 1)
             self.mine_and_test_listunspent(unseen_anytime, 0)
 
-            # Check that createrawtransaction/decoderawtransaction with non-v0 Bech32 works
+            # blackcoin: non-32-byte v1 Bech32m addresses are rejected by DecodeDestination(),
+            # while decoderawtransaction still displays unknown-witness outputs and 32-byte v1
+            # Taproot addresses work end-to-end with createrawtransaction/decoderawtransaction.
             v1_addr = program_to_witness(1, [3, 5])
-            v1_tx = self.nodes[0].createrawtransaction([getutxo(spendable_txid[0])], {v1_addr: 1})
-            v1_decoded = self.nodes[1].decoderawtransaction(v1_tx)
+            assert_raises_rpc_error(-5, f"Invalid Blackcoin address: {v1_addr}", self.nodes[0].createrawtransaction, [getutxo(spendable_txid[0])], {v1_addr: 1})
+            v1_val = self.nodes[0].validateaddress(v1_addr)
+            assert_equal(v1_val['isvalid'], False)
+            assert_equal(v1_val['error'], "Invalid Bech32 v1 address program size (2 bytes), expected 32")
+
+            raw_v1_tx = CTransaction()
+            raw_v1_tx.vin.append(CTxIn(COutPoint(int(spendable_txid[0], 16), 0)))
+            raw_v1_tx.vout.append(CTxOut(COIN, CScript([OP_1, bytes([3, 5])])))
+            v1_decoded = self.nodes[1].decoderawtransaction(raw_v1_tx.serialize().hex())
             assert_equal(v1_decoded['vout'][0]['scriptPubKey']['address'], v1_addr)
             assert_equal(v1_decoded['vout'][0]['scriptPubKey']['hex'], "51020305")
+            assert_equal(v1_decoded['vout'][0]['scriptPubKey']['type'], "witness_unknown")
+
+            v1_taproot_addr = program_to_witness(1, [3] * 32)
+            v1_taproot_tx = self.nodes[0].createrawtransaction([getutxo(spendable_txid[0])], {v1_taproot_addr: 1})
+            v1_taproot_decoded = self.nodes[1].decoderawtransaction(v1_taproot_tx)
+            assert_equal(v1_taproot_decoded['vout'][0]['scriptPubKey']['address'], v1_taproot_addr)
+            assert_equal(v1_taproot_decoded['vout'][0]['scriptPubKey']['type'], "witness_v1_taproot")
 
             # Check that spendable outputs are really spendable
             self.create_and_mine_tx_from_txids(spendable_txid)
@@ -577,10 +625,10 @@ class SegWitTest(BitcoinTestFramework):
             for use_p2wsh in [False, True]:
                 if use_p2wsh:
                     scriptPubKey = "00203a59f3f56b713fdcf5d1a57357f02c44342cbf306ffe0c4741046837bf90561a"
-                    transaction = "01000000000100e1f505000000002200203a59f3f56b713fdcf5d1a57357f02c44342cbf306ffe0c4741046837bf90561a00000000"
+                    transaction = "02000000000100e1f505000000002200203a59f3f56b713fdcf5d1a57357f02c44342cbf306ffe0c4741046837bf90561a00000000"
                 else:
                     scriptPubKey = "a9142f8c469c2f0084c48e11f998ffbe7efa7549f26d87"
-                    transaction = "01000000000100e1f5050000000017a9142f8c469c2f0084c48e11f998ffbe7efa7549f26d8700000000"
+                    transaction = "02000000000100e1f5050000000017a9142f8c469c2f0084c48e11f998ffbe7efa7549f26d8700000000"
 
                 self.nodes[1].importaddress(scriptPubKey, "", False)
                 rawtxfund = self.nodes[1].fundrawtransaction(transaction)['hex']
@@ -596,7 +644,7 @@ class SegWitTest(BitcoinTestFramework):
                 assert_equal(self.nodes[1].listtransactions("*", 1, 0, True)[0]["txid"], txid)
 
     def mine_and_test_listunspent(self, script_list, ismine):
-        utxo = find_spendable_utxo(self.nodes[0], 50)
+        utxo = find_spendable_utxo(self.nodes[0], 10000)
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(int('0x' + utxo['txid'], 0), utxo['vout'])))
         for i in script_list:
@@ -649,7 +697,8 @@ class SegWitTest(BitcoinTestFramework):
             txtmp = tx_from_hex(txraw)
             for j in range(len(txtmp.vout)):
                 tx.vin.append(CTxIn(COutPoint(int('0x' + i, 0), j)))
-        tx.vout.append(CTxOut(0, CScript()))
+        # blackcoin: CTxOut(0, CScript()) is rejected as bad-txns-vout-empty (reserved for coinbase/coinstake)
+        tx.vout.append(CTxOut(0, CScript([OP_RETURN])))
         tx.rehash()
         signresults = self.nodes[0].signrawtransactionwithwallet(tx.serialize_without_witness().hex())['hex']
         self.nodes[0].sendrawtransaction(hexstring=signresults, maxfeerate=0)
