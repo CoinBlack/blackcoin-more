@@ -5,9 +5,12 @@
 #include <test/data/key_io_invalid.json.h>
 #include <test/data/key_io_valid.json.h>
 
+#include <bech32.h>
 #include <key.h>
 #include <key_io.h>
+#include <script/descriptor.h>
 #include <script/script.h>
+#include <script/signingprovider.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
@@ -186,6 +189,97 @@ BOOST_AUTO_TEST_CASE(key_io_base58_bech32_hrp_collision)
     std::string mixed_v0 = bech32_v0;
     mixed_v0[0] = 'B';
     BOOST_CHECK(!IsValidDestination(DecodeDestination(mixed_v0)));
+}
+
+// blackcoin: verify DecodeDestination() rejects unknown witness versions (v2..v16) and
+// non-32-byte v1 programs with clear errors, while EncodeDestination()/ExtractDestination()
+// still display historical/on-chain unknown-witness scripts and InferDescriptor() falls back
+// to a parseable raw(...) descriptor.
+BOOST_AUTO_TEST_CASE(key_io_reject_unknown_witness_versions)
+{
+    SelectParams(ChainType::MAIN);
+
+    // 1. Witness versions v2..v16 (including QQfork v14 blk1w..., v15 blk10..., v16 blk1s...)
+    for (unsigned int ver : {2U, 3U, 14U, 15U, 16U}) {
+        const std::vector<unsigned char> prog(32, static_cast<unsigned char>(ver));
+        const WitnessUnknown wu{ver, prog};
+        const CScript spk = GetScriptForDestination(wu);
+
+        // ExtractDestination() + EncodeDestination() must still work for display
+        CTxDestination extracted;
+        BOOST_REQUIRE(ExtractDestination(spk, extracted));
+        BOOST_CHECK(extracted == CTxDestination{wu});
+        const std::string encoded = EncodeDestination(extracted);
+        BOOST_REQUIRE(!encoded.empty());
+        if (ver == 14U) BOOST_CHECK(encoded.rfind("blk1w", 0) == 0);
+        if (ver == 15U) BOOST_CHECK(encoded.rfind("blk10", 0) == 0);
+        if (ver == 16U) BOOST_CHECK(encoded.rfind("blk1s", 0) == 0);
+
+        // DecodeDestination() must reject with clear version error and empty error_locations
+        std::string err;
+        std::vector<int> err_locs;
+        const CTxDestination decoded = DecodeDestination(encoded, err, &err_locs);
+        BOOST_CHECK(!IsValidDestination(decoded));
+        BOOST_CHECK_EQUAL(err, strprintf("Unsupported Bech32 witness version %d (only v0 and v1 are supported)", ver));
+        BOOST_CHECK(err_locs.empty());
+
+        // InferDescriptor() must emit a parseable raw(...) descriptor rather than unparseable addr(...)
+        FlatSigningProvider dummy_provider;
+        auto inferred = InferDescriptor(spk, dummy_provider);
+        BOOST_REQUIRE(inferred);
+        const std::string desc_str = inferred->ToString();
+        BOOST_CHECK(desc_str.rfind("raw(", 0) == 0);
+        std::string parse_err;
+        FlatSigningProvider parsed_provider;
+        BOOST_CHECK(Parse(desc_str, parsed_provider, parse_err, /*require_checksum=*/true) != nullptr);
+    }
+
+    // 2. Non-32-byte v1 programs (2-byte P2A 51024e73, 40-byte v1)
+    for (const std::vector<unsigned char>& prog : {std::vector<unsigned char>{0x4e, 0x73}, std::vector<unsigned char>(40, 0xaa)}) {
+        const WitnessUnknown wu{1U, prog};
+        const CScript spk = GetScriptForDestination(wu);
+
+        CTxDestination extracted;
+        BOOST_REQUIRE(ExtractDestination(spk, extracted));
+        const std::string encoded = EncodeDestination(extracted);
+        BOOST_REQUIRE(!encoded.empty());
+
+        std::string err;
+        std::vector<int> err_locs;
+        BOOST_CHECK(!IsValidDestination(DecodeDestination(encoded, err, &err_locs)));
+        BOOST_CHECK_EQUAL(err, strprintf("Invalid Bech32 v1 address program size (%d bytes), expected 32", prog.size()));
+        BOOST_CHECK(err_locs.empty());
+
+        FlatSigningProvider dummy_provider;
+        auto inferred = InferDescriptor(spk, dummy_provider);
+        BOOST_REQUIRE(inferred);
+        const std::string desc_str = inferred->ToString();
+        BOOST_CHECK(desc_str.rfind("raw(", 0) == 0);
+        std::string parse_err;
+        FlatSigningProvider parsed_provider;
+        BOOST_CHECK(Parse(desc_str, parsed_provider, parse_err, /*require_checksum=*/true) != nullptr);
+    }
+
+    // 3. Witness version > 16 must retain existing invalid-version error
+    {
+        std::vector<unsigned char> data5 = {17}; // invalid witness version 17
+        const std::vector<unsigned char> prog(20, 0x11);
+        ConvertBits<8, 5, true>([&](unsigned char c) { data5.push_back(c); }, prog.begin(), prog.end());
+        const std::string v17_addr = bech32::Encode(bech32::Encoding::BECH32M, "blk", data5);
+        std::string err;
+        std::vector<int> err_locs;
+        BOOST_CHECK(!IsValidDestination(DecodeDestination(v17_addr, err, &err_locs)));
+        BOOST_CHECK_EQUAL(err, "Invalid Bech32 address witness version");
+        BOOST_CHECK(err_locs.empty());
+    }
+
+    // 4. Valid v0 P2WPKH / P2WSH and v1 32-byte Taproot still decode cleanly
+    const WitnessV0KeyHash wv0_pkh{uint160{ParseHex("ae163346fb3dc882322cb33174e2a73acf6caee3")}};
+    const WitnessV0ScriptHash wv0_sh{uint256::ONE};
+    const WitnessV1Taproot wv1_tr{XOnlyPubKey{uint256::ONE}};
+    BOOST_CHECK(DecodeDestination(EncodeDestination(wv0_pkh)) == CTxDestination{wv0_pkh});
+    BOOST_CHECK(DecodeDestination(EncodeDestination(wv0_sh)) == CTxDestination{wv0_sh});
+    BOOST_CHECK(DecodeDestination(EncodeDestination(wv1_tr)) == CTxDestination{wv1_tr});
 }
 
 BOOST_AUTO_TEST_SUITE_END()

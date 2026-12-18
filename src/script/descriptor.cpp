@@ -1973,7 +1973,11 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
 
     CTxDestination dest;
     if (ExtractDestination(script, dest)) {
-        if (GetScriptForDestination(dest) == script) {
+        // blackcoin: DecodeDestination() rejects WitnessUnknown, so do not emit an
+        // unparseable addr(...) descriptor; fall through to RawDescriptor instead
+        // (avoids migratewallet assert/reload failures and unparseable RPC desc fields).
+        if (GetScriptForDestination(dest) == script &&
+            !std::holds_alternative<WitnessUnknown>(dest)) {
             return std::make_unique<AddressDescriptor>(std::move(dest));
         }
     }

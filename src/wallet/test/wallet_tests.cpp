@@ -15,6 +15,7 @@
 #include <node/blockstorage.h>
 #include <policy/policy.h>
 #include <rpc/server.h>
+#include <script/descriptor.h>
 #include <script/solver.h>
 #include <test/util/logging.h>
 #include <test/util/random.h>
@@ -128,13 +129,20 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK(result.last_failed_block.IsNull());
         BOOST_CHECK_EQUAL(result.last_scanned_block, newTip->GetBlockHash());
         BOOST_CHECK_EQUAL(*result.last_scanned_height, newTip->nHeight);
-        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 100 * COIN);
+        // blackcoin: PoW block subsidy is 10000 BLK (2 blocks scanned = 20000 BLK)
+        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 20000 * COIN);
 
         {
             CBlockLocator locator;
             BOOST_CHECK(WalletBatch{wallet.GetDatabase()}.ReadBestBlock(locator));
             BOOST_CHECK(!locator.IsNull());
         }
+    }
+
+    // blackcoin: pruning is removed; unlink the older block file directly to simulate missing/corrupted block data.
+    {
+        const FlatFilePos old_pos = WITH_LOCK(cs_main, return oldTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(old_pos)));
     }
 
     // Verify ScanForWalletTransactions only picks transactions in the new block
@@ -155,7 +163,14 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK_EQUAL(result.last_failed_block, oldTip->GetBlockHash());
         BOOST_CHECK_EQUAL(result.last_scanned_block, newTip->GetBlockHash());
         BOOST_CHECK_EQUAL(*result.last_scanned_height, newTip->nHeight);
-        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 50 * COIN);
+        // blackcoin: PoW block subsidy is 10000 BLK (1 block scanned = 10000 BLK)
+        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 10000 * COIN);
+    }
+
+    // blackcoin: unlink the remaining block file directly to simulate missing/corrupted block data.
+    {
+        const FlatFilePos new_pos = WITH_LOCK(cs_main, return newTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(new_pos)));
     }
 
     // Verify ScanForWalletTransactions scans no blocks.
@@ -187,17 +202,11 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     CBlockIndex* newTip = m_node.chainman->ActiveChain().Tip();
 
-    // Blackcoin
-    /*
-    // Prune the older block file.
-    int file_number;
+    // blackcoin: pruning is removed; unlink the older block file directly to simulate missing/corrupted block data.
     {
-        LOCK(cs_main);
-        file_number = oldTip->GetBlockPos().nFile;
-        Assert(m_node.chainman)->m_blockman.PruneOneBlockFile(file_number);
+        const FlatFilePos old_pos = WITH_LOCK(cs_main, return oldTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(old_pos)));
     }
-    m_node.chainman->m_blockman.UnlinkPrunedFiles({file_number});
-    */
 
     // Verify importmulti RPC returns failure for a key whose creation time is
     // before the missing block, and success for a key whose creation time is
@@ -231,12 +240,13 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
         request.params.push_back(keys);
 
         UniValue response = importmulti().HandleRequest(request);
+        // blackcoin: matches backup.cpp message (blackmored log)
         BOOST_CHECK_EQUAL(response.write(),
             strprintf("[{\"success\":false,\"error\":{\"code\":-1,\"message\":\"Rescan failed for key with creation "
                       "timestamp %d. There was an error reading a block from time %d, which is after or within %d "
                       "seconds of key creation, and could contain transactions pertaining to the key. As a result, "
                       "transactions and coins using this key may not appear in the wallet. This error could be caused "
-                      "by pruning or data corruption (see bitcoind log for details) and could be dealt with by "
+                      "by pruning or data corruption (see blackmored log for details) and could be dealt with by "
                       "downloading and rescanning the relevant blocks (see -reindex option and rescanblockchain "
                       "RPC).\"}},{\"success\":true}]",
                               0, oldTip->GetBlockTimeMax(), TIMESTAMP_WINDOW));
@@ -250,6 +260,9 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
 // than or equal to key birthday.
 BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup)
 {
+    // blackcoin: derive expected coinbase counts dynamically from TestChain100Setup
+    const size_t initial_coinbases = m_coinbase_txns.size();
+
     // Create two blocks with same timestamp to verify that importwallet rescan
     // will pick up both blocks, not just the first.
     const int64_t BLOCK_TIME = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockTimeMax() + 5);
@@ -309,10 +322,10 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup)
         RemoveWallet(context, wallet, /* load_on_start= */ std::nullopt);
 
         BOOST_CHECK_EQUAL(wallet->mapWallet.size(), 3U);
-        BOOST_CHECK_EQUAL(m_coinbase_txns.size(), 103U);
+        BOOST_CHECK_EQUAL(m_coinbase_txns.size(), initial_coinbases + 3U);
         for (size_t i = 0; i < m_coinbase_txns.size(); ++i) {
             bool found = wallet->GetWalletTx(m_coinbase_txns[i]->GetHash());
-            bool expected = i >= 100;
+            bool expected = i >= initial_coinbases;
             BOOST_CHECK_EQUAL(found, expected);
         }
     }
@@ -344,7 +357,8 @@ BOOST_FIXTURE_TEST_CASE(coin_mark_dirty_immature_credit, TestChain100Setup)
     // credit amount is calculated.
     wtx.MarkDirty();
     AddKey(wallet, coinbaseKey);
-    BOOST_CHECK_EQUAL(CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE), 50*COIN);
+    // blackcoin: PoW block subsidy is 10000 BLK
+    BOOST_CHECK_EQUAL(CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE), 10000 * COIN);
 }
 
 static int64_t AddTx(ChainstateManager& chainman, CWallet& wallet, uint32_t lockTime, int64_t mockTime, int64_t blockTime)
@@ -574,9 +588,12 @@ public:
 BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
 {
     std::string coinbaseAddress = coinbaseKey.GetPubKey().GetID().ToString();
+    // blackcoin: derive initial mature coinbase count from chain height and regtest nCoinbaseMaturity (10)
+    const size_t chain_height = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Height());
+    const size_t initial_mature = chain_height - Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
 
-    // Confirm ListCoins initially returns 1 coin grouped under coinbaseKey
-    // address.
+    // Confirm ListCoins initially returns all mature coinbase coins grouped
+    // under coinbaseKey address.
     std::map<CTxDestination, std::vector<COutput>> list;
     {
         LOCK(wallet->cs_wallet);
@@ -584,10 +601,10 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 1U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature);
 
-    // Check initial balance from one mature coinbase transaction.
-    BOOST_CHECK_EQUAL(50 * COIN, WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet).GetTotalAmount()));
+    // Check initial balance from mature coinbase transactions (10000 BLK each).
+    BOOST_CHECK_EQUAL(static_cast<CAmount>(initial_mature) * 10000 * COIN, WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet).GetTotalAmount()));
 
     // Add a transaction creating a change address, and confirm ListCoins still
     // returns the coin associated with the change address underneath the
@@ -600,12 +617,12 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature + 1);
 
-    // Lock both coins. Confirm number of available coins drops to 0.
+    // Lock all coins. Confirm number of available coins drops to 0.
     {
         LOCK(wallet->cs_wallet);
-        BOOST_CHECK_EQUAL(AvailableCoinsListUnspent(*wallet).Size(), 2U);
+        BOOST_CHECK_EQUAL(AvailableCoinsListUnspent(*wallet).Size(), initial_mature + 1);
     }
     for (const auto& group : list) {
         for (const auto& coin : group.second) {
@@ -625,7 +642,7 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature + 1);
 }
 
 void TestCoinsResult(ListCoinsTest& context, OutputType out_type, CAmount amount,
@@ -647,23 +664,22 @@ BOOST_FIXTURE_TEST_CASE(BasicOutputTypesTest, ListCoinsTest)
     std::map<OutputType, size_t> expected_coins_sizes;
     for (const auto& out_type : OUTPUT_TYPES) { expected_coins_sizes[out_type] = 0U; }
 
-    // Verify our wallet has one usable coinbase UTXO before starting
-    // This UTXO is a P2PK, so it should show up in the Other bucket
-    expected_coins_sizes[OutputType::UNKNOWN] = 1U;
+    // blackcoin: derive initial mature P2PK coinbase UTXO count from chain height and nCoinbaseMaturity
+    const size_t chain_height = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Height());
+    expected_coins_sizes[OutputType::UNKNOWN] = chain_height - Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
     CoinsResult available_coins = WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet));
     BOOST_CHECK_EQUAL(available_coins.Size(), expected_coins_sizes[OutputType::UNKNOWN]);
     BOOST_CHECK_EQUAL(available_coins.coins[OutputType::UNKNOWN].size(), expected_coins_sizes[OutputType::UNKNOWN]);
 
     // We will create a self transfer for each of the OutputTypes and
-    // verify it is put in the correct bucket after running GetAvailablecoins
-    //
-    // For each OutputType, We expect 2 UTXOs in our wallet following the self transfer:
-    //   1. One UTXO as the recipient
-    //   2. One UTXO from the change, due to payment address matching logic
-
+    // verify it is put in the correct bucket after running GetAvailablecoins.
+    // Note: when m_default_address_type == OutputType::LEGACY, TransactionChangeType()
+    // routes change to LEGACY instead of matching the recipient output type.
+    const bool legacy_change = wallet->m_default_address_type == OutputType::LEGACY;
     for (const auto& out_type : OUTPUT_TYPES) {
         if (out_type == OutputType::UNKNOWN) continue;
-        expected_coins_sizes[out_type] = 2U;
+        expected_coins_sizes[out_type] += 1U;
+        expected_coins_sizes[legacy_change ? OutputType::LEGACY : out_type] += 1U;
         TestCoinsResult(*this, out_type, 1 * COIN, expected_coins_sizes);
     }
 }
@@ -974,6 +990,83 @@ BOOST_FIXTURE_TEST_CASE(wallet_sync_tx_invalid_state_test, TestingSetup)
     BOOST_CHECK_EXCEPTION(wallet.transactionAddedToMempool(MakeTransactionRef(mtx)),
                           std::runtime_error,
                           HasReason("DB error adding transaction to wallet, write failed"));
+}
+
+// blackcoin: verify LegacyScriptPubKeyMan::MigrateToDescriptor() emits a parseable raw(...)
+// descriptor (not unparseable addr(...)) for watch-only WitnessUnknown scripts on both
+// mixed legacy wallets (out.watch_descs) and watch-only legacy wallets (out.desc_spkms),
+// and that the migrated watch-only wallet reloads cleanly.
+BOOST_FIXTURE_TEST_CASE(migrate_legacy_watchonly_unknown_witness_script, TestingSetup)
+{
+    const CScript v14_script = GetScriptForDestination(WitnessUnknown{14U, std::vector<unsigned char>(32, 0x42)});
+    const std::string expected_prefix = "raw(" + HexStr(v14_script) + ")#";
+    MockableData reloaded_records;
+
+    // 1. Mixed legacy wallet (private keys enabled -> watch-only scripts emitted to out.watch_descs)
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        LOCK(wallet.cs_wallet);
+        auto legacy_spkm = wallet.GetOrCreateLegacyScriptPubKeyMan();
+        BOOST_REQUIRE(legacy_spkm->SetupGeneration(true));
+        {
+            LOCK(legacy_spkm->cs_KeyStore);
+            BOOST_REQUIRE(legacy_spkm->AddWatchOnly(v14_script, /*nCreateTime=*/1));
+        }
+
+        auto migrated = legacy_spkm->MigrateToDescriptor();
+        BOOST_REQUIRE(migrated.has_value());
+        bool found_raw = false;
+        for (const auto& [desc_str, _time] : migrated->watch_descs) {
+            if (desc_str.rfind(expected_prefix, 0) == 0) {
+                FlatSigningProvider provider;
+                std::string parse_err;
+                BOOST_CHECK(Parse(desc_str, provider, parse_err, /*require_checksum=*/true) != nullptr);
+                found_raw = true;
+            }
+        }
+        BOOST_CHECK(found_raw);
+    }
+
+    // 2. Watch-only legacy wallet (WALLET_FLAG_DISABLE_PRIVATE_KEYS -> emitted to out.desc_spkms)
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        auto legacy_spkm = wallet.GetOrCreateLegacyScriptPubKeyMan();
+        {
+            LOCK(legacy_spkm->cs_KeyStore);
+            BOOST_REQUIRE(legacy_spkm->AddWatchOnly(v14_script, /*nCreateTime=*/1));
+        }
+
+        auto migrated = legacy_spkm->MigrateToDescriptor();
+        BOOST_REQUIRE(migrated.has_value());
+        bool found_raw = false;
+        for (const auto& spkm : migrated->desc_spkms) {
+            std::string desc_str;
+            BOOST_REQUIRE(spkm->GetDescriptorString(desc_str, /*priv=*/false));
+            if (desc_str.rfind(expected_prefix, 0) == 0) {
+                FlatSigningProvider provider;
+                std::string parse_err;
+                BOOST_CHECK(Parse(desc_str, provider, parse_err, /*require_checksum=*/true) != nullptr);
+                found_raw = true;
+            }
+        }
+        BOOST_CHECK(found_raw);
+
+        // Exercise the migration cleanup and verify the resulting descriptor wallet reloads.
+        bilingual_str error;
+        BOOST_REQUIRE(wallet.ApplyMigrationData(*migrated, error));
+        reloaded_records = GetMockableDatabase(wallet).m_records;
+    }
+
+    {
+        const std::shared_ptr<CWallet> reloaded(new CWallet(m_node.chain.get(), "", CreateMockableWalletDatabase(reloaded_records)));
+        BOOST_CHECK_EQUAL(reloaded->LoadWallet(), DBErrors::LOAD_OK);
+        BOOST_CHECK(reloaded->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
+        BOOST_CHECK(reloaded->GetLegacyScriptPubKeyMan() == nullptr);
+        LOCK(reloaded->cs_wallet);
+        BOOST_CHECK(reloaded->IsMine(v14_script) != ISMINE_NO);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

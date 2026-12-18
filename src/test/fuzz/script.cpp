@@ -53,11 +53,13 @@ FUZZ_TARGET(script, .init = initialize_script)
     }
 
     TxoutType which_type;
-    bool is_standard_ret = IsStandard(script, std::nullopt, which_type);
+    // blackcoin: pass witnessEnabled=true and allow WITNESS_UNKNOWN to be non-standard
+    bool is_standard_ret = IsStandard(script, std::nullopt, which_type, /*witnessEnabled=*/true);
     if (!is_standard_ret) {
         assert(which_type == TxoutType::NONSTANDARD ||
                which_type == TxoutType::NULL_DATA ||
-               which_type == TxoutType::MULTISIG);
+               which_type == TxoutType::MULTISIG ||
+               which_type == TxoutType::WITNESS_UNKNOWN);
     }
     if (which_type == TxoutType::NONSTANDARD) {
         assert(!is_standard_ret);
@@ -81,7 +83,8 @@ FUZZ_TARGET(script, .init = initialize_script)
     if (which_type == TxoutType::NONSTANDARD ||
         which_type == TxoutType::NULL_DATA ||
         which_type == TxoutType::MULTISIG) {
-        assert(!extract_destination_ret);
+        // blackcoin: ExtractDestination() returns true for an empty scriptPubKey (PoS coinstake dummy output)
+        assert(extract_destination_ret == script.empty());
     }
 
     const FlatSigningProvider signing_provider;
@@ -156,8 +159,17 @@ FUZZ_TARGET(script, .init = initialize_script)
         if (!std::get_if<PubKeyDestination>(&tx_destination_1)) {
             // Only try to round trip non-pubkey destinations since PubKeyDestination has no encoding
             Assert(dest.empty() != valid);
-            Assert(tx_destination_1 == DecodeDestination(encoded_dest));
-            Assert(valid == IsValidDestinationString(encoded_dest));
+            // blackcoin: EncodeDestination() intentionally preserves WitnessUnknown for historical
+            // display, while DecodeDestination() rejects v2..v16 and non-32-byte v1 programs.
+            const bool expect_decode_roundtrip =
+                !std::holds_alternative<WitnessUnknown>(tx_destination_1);
+            if (expect_decode_roundtrip) {
+                Assert(tx_destination_1 == DecodeDestination(encoded_dest));
+                Assert(valid == IsValidDestinationString(encoded_dest));
+            } else {
+                Assert(!IsValidDestination(DecodeDestination(encoded_dest)));
+                Assert(!IsValidDestinationString(encoded_dest));
+            }
         }
 
         (void)(tx_destination_1 < tx_destination_2);
