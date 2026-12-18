@@ -89,14 +89,11 @@ class SegWitTest(BitcoinTestFramework):
         self.extra_args = [
             [
                 "-acceptnonstdtxn=1",
-                "-rpcserialversion=0",
-                "-deprecatedrpc=serialversion",
                 "-testactivationheight=segwit@165",
                 "-addresstype=legacy",
             ],
             [
                 "-acceptnonstdtxn=1",
-                "-rpcserialversion=1",
                 "-testactivationheight=segwit@165",
                 "-addresstype=legacy",
             ],
@@ -226,18 +223,17 @@ class SegWitTest(BitcoinTestFramework):
         self.fail_accept(self.nodes[0], "mandatory-script-verify-flag-failed (Witness program hash mismatch)", p2sh_ids[NODE_0][P2WPKH][0], sign=False, redeem_script=witness_script(False, self.pubkey[0]))
         self.fail_accept(self.nodes[0], "mandatory-script-verify-flag-failed (Witness program was passed an empty witness)", p2sh_ids[NODE_0][P2WSH][0], sign=False, redeem_script=witness_script(True, self.pubkey[0]))
 
-        self.log.info("Verify block and transaction serialization rpcs return differing serializations depending on rpc serialization flag")
-        # blackcoin 26.2: DEFAULT_RPC_SERIALIZE_VERSION is 0 (non-witness), so node2 (default) matches node0 (-rpcserialversion=0) while node1 (-rpcserialversion=1) includes witness data.
-        assert self.nodes[1].getblock(blockhash, False) != self.nodes[0].getblock(blockhash, False)
-        assert self.nodes[2].getblock(blockhash, False) == self.nodes[0].getblock(blockhash, False)
+        self.log.info("Verify block and transaction serialization RPCs always include witness data")
+        assert_equal(self.nodes[1].getblock(blockhash, False), self.nodes[0].getblock(blockhash, False))
+        assert_equal(self.nodes[2].getblock(blockhash, False), self.nodes[0].getblock(blockhash, False))
 
         for tx_id in segwit_tx_list:
-            tx = tx_from_hex(self.nodes[1].getrawtransaction(tx_id, False, blockhash))
-            assert self.nodes[1].getrawtransaction(tx_id, False, blockhash) != self.nodes[0].getrawtransaction(tx_id, False, blockhash)
-            assert self.nodes[2].getrawtransaction(tx_id, False, blockhash) == self.nodes[0].getrawtransaction(tx_id, False, blockhash)
-            assert self.nodes[0].getrawtransaction(tx_id, False, blockhash) == self.nodes[2].gettransaction(tx_id)["hex"]
-            assert self.nodes[1].getrawtransaction(tx_id, False, blockhash) != self.nodes[2].gettransaction(tx_id)["hex"]
-            assert self.nodes[0].getrawtransaction(tx_id, False, blockhash) == tx.serialize_without_witness().hex()
+            raw_hex = self.nodes[0].getrawtransaction(tx_id, False, blockhash)
+            assert_equal(raw_hex, self.nodes[1].getrawtransaction(tx_id, False, blockhash))
+            assert_equal(raw_hex, self.nodes[2].gettransaction(tx_id)["hex"])
+            tx = tx_from_hex(raw_hex)
+            assert not tx.wit.is_null()
+            assert raw_hex != tx.serialize_without_witness().hex()
 
         # Coinbase contains the witness commitment nonce, check that RPC shows us
         coinbase_txid = self.nodes[2].getblock(blockhash)['tx'][0]
@@ -669,10 +665,9 @@ class SegWitTest(BitcoinTestFramework):
                 assert_equal(self.nodes[1].gettransaction(txid, True)["txid"], txid)
                 assert_equal(self.nodes[1].listtransactions("*", 1, 0, True)[0]["txid"], txid)
 
-        self.log.info('Test negative and unknown rpcserialversion throw an init error')
+        self.log.info("Test removed -rpcserialversion fails fast on startup")
         self.stop_node(0)
-        self.nodes[0].assert_start_raises_init_error(["-rpcserialversion=-1"], "Error: rpcserialversion must be non-negative.")
-        self.nodes[0].assert_start_raises_init_error(["-rpcserialversion=100"], "Error: Unknown rpcserialversion requested.")
+        self.nodes[0].assert_start_raises_init_error(["-rpcserialversion=0"], "Error: Error parsing command line arguments: Invalid parameter -rpcserialversion=0")
 
     def mine_and_test_listunspent(self, script_list, ismine):
         utxo = find_spendable_utxo(self.nodes[0], 10000)
