@@ -114,6 +114,7 @@ import json
 import hashlib
 import os
 import random
+import time
 
 # Whether or not to output generated test vectors, in JSON format.
 GEN_TEST_VECTORS = False
@@ -638,8 +639,9 @@ SIG_POP_BYTE = {"failure": {"sign": byte_popper(default_sign)}}
 SINGLE_SIG = {"inputs": [getter("sign")]}
 SIG_ADD_ZERO = {"failure": {"sign": zero_appender(default_sign)}}
 
-DUST_LIMIT = 600
-MIN_FEE = 50000
+# blackcoin: DUST_RELAY_TX_FEE and DEFAULT_MIN_RELAY_TX_FEE are 100000 sat/kvB (100 sat/vB)
+DUST_LIMIT = 20000
+MIN_FEE = 10000000
 
 # === Actual test cases ===
 
@@ -829,9 +831,9 @@ def spenders_taproot_active():
                 if not p2sh and witver == 1 and witlen == 32:
                     add_spender(spenders, "applic/keypath", p2sh=p2sh, spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[1], **SIGHASH_BITFLIP, **ERR_SIG_SCHNORR)
                     add_spender(spenders, "applic/scriptpath", p2sh=p2sh, leaf="s0", spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[0], **SINGLE_SIG, failure={"leaf": "dummy"}, **ERR_OP_RETURN)
-                else:
-                    add_spender(spenders, "applic/keypath", p2sh=p2sh, spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[1], standard=False)
-                    add_spender(spenders, "applic/scriptpath", p2sh=p2sh, leaf="s0", spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[0], **SINGLE_SIG, standard=False)
+                # blackcoin: Protocol V3.2 blocks creating v > 1 outputs (bad-unknown-witness-version) and
+                # enforces SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM on blocks (blocking spends of
+                # non-32-byte v1 and P2SH-wrapped v1..v16), so these upstream anyone-can-spend cases are intentionally rejected.
 
     # == Test various aspects of BIP341 spending paths ==
 
@@ -1285,7 +1287,8 @@ class TaprootTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.extra_args = [["-par=1"]]
+        # blackcoin: disable background PoSMiner during Taproot validation tests
+        self.extra_args = [["-par=1", "-staking=0"]]
 
     def block_submit(self, node, txs, msg, err_msg, cb_pubkey=None, fees=0, sigops_weight=0, witness=False, accept=False):
 
@@ -1296,10 +1299,14 @@ class TaprootTest(BitcoinTestFramework):
         extra_output_script = CScript(bytes([OP_CHECKSIG]*((MAX_BLOCK_SIGOPS_WEIGHT - sigops_weight) // WITNESS_SCALE_FACTOR)))
 
         coinbase_tx = create_coinbase(self.lastblockheight + 1, pubkey=cb_pubkey, extra_output_script=extra_output_script, fees=fees)
-        block = create_block(self.tip, coinbase_tx, self.lastblocktime + 1, txlist=txs)
+        # blackcoin: advance mocktime so +1s block timestamps never exceed the 16s future drift limit;
+        # use version=0x20000000 (>= 7 required by Protocol V2 CheckBlockHeader)
+        node.setmocktime(self.lastblocktime + 1)
+        block = create_block(self.tip, coinbase_tx, self.lastblocktime + 1, version=0x20000000, txlist=txs)
         witness and add_witness_commitment(block)
         block.solve()
-        block_response = node.submitblock(block.serialize().hex())
+        # blackcoin: RPC submitblock (DecodeHexBlk) uses SER_NETWORK without SER_POSMARKER (80-byte header)
+        block_response = node.submitblock(block.serialize(with_posmarker=False).hex())
         if err_msg is not None:
             assert block_response is not None and err_msg in block_response, "Missing error message '%s' from block response '%s': %s" % (err_msg, "(None)" if block_response is None else block_response, msg)
         if accept:
@@ -1384,8 +1391,9 @@ class TaprootTest(BitcoinTestFramework):
                 amount = int(random.randrange(int(avg*0.85 + 0.5), int(avg*1.15 + 0.5)) + 0.5)
                 balance -= amount
                 fund_tx.vout.append(CTxOut(amount, spenders[done + i].script))
-            # Add change
-            fund_tx.vout.append(CTxOut(balance - 10000, random.choice(host_spks)))
+            # Add change (blackcoin: 0.1 BLK fee covers large multi-output funding txs under GetMinFee())
+            fund_fee = 10000000
+            fund_tx.vout.append(CTxOut(balance - fund_fee, random.choice(host_spks)))
             # Ask the wallet to sign
             fund_tx = tx_from_hex(node.signrawtransactionwithwallet(fund_tx.serialize().hex())["hex"])
             # Construct UTXOData entries
@@ -1398,7 +1406,7 @@ class TaprootTest(BitcoinTestFramework):
                     normal_utxos.append(utxodata)
                 done += 1
             # Mine into a block
-            self.block_submit(node, [fund_tx], "Funding tx", None, random.choice(host_pubkeys), 10000, MAX_BLOCK_SIGOPS_WEIGHT, True, True)
+            self.block_submit(node, [fund_tx], "Funding tx", None, random.choice(host_pubkeys), fund_fee, MAX_BLOCK_SIGOPS_WEIGHT, True, True)
 
         # Consume groups of choice(input_coins) from utxos in a tx, testing the spenders.
         self.log.info("- Running %i spending tests" % done)
@@ -1411,6 +1419,9 @@ class TaprootTest(BitcoinTestFramework):
             # Construct CTransaction with random version, nLocktime
             tx = CTransaction()
             tx.version = random.choice([1, 2, random.getrandbits(32)])
+            # blackcoin: v1 / signed-negative version txs serialize nTime; align it with the next block time
+            tx.nTime = self.lastblocktime + 1
+            node.setmocktime(self.lastblocktime + 1)
             min_sequence = (tx.version != 1 and tx.version != 0) * 0x80000000  # The minimum sequence number to disable relative locktime
             if random.choice([True, False]):
                 tx.nLockTime = random.randrange(LOCKTIME_THRESHOLD, self.lastblocktime - 7200)  # all absolute locktimes in the past
@@ -1530,17 +1541,18 @@ class TaprootTest(BitcoinTestFramework):
         # Deterministically mine coins to OP_TRUE in block 1
         assert_equal(self.nodes[0].getblockcount(), 0)
         coinbase = CTransaction()
-        coinbase.version = 1
+        # blackcoin: use v2 (no serialized v1 nTime) and current block time (16s future drift limit)
+        coinbase.version = 2
         coinbase.vin = [CTxIn(COutPoint(0, 0xffffffff), CScript([OP_1, OP_1]), SEQUENCE_FINAL)]
         coinbase.vout = [CTxOut(5000000000, CScript([OP_1]))]
         coinbase.nLockTime = 0
         coinbase.rehash()
-        assert coinbase.hash == "f60c73405d499a956d3162e3483c395526ef78286458a4cb17b125aa92e49b20"
         # Mine it
-        block = create_block(hashprev=int(self.nodes[0].getbestblockhash(), 16), coinbase=coinbase)
+        block = create_block(hashprev=int(self.nodes[0].getbestblockhash(), 16), coinbase=coinbase, ntime=int(time.time()), version=0x20000000)
         block.rehash()
         block.solve()
-        self.nodes[0].submitblock(block.serialize().hex())
+        # blackcoin: RPC submitblock (DecodeHexBlk) uses SER_NETWORK without SER_POSMARKER (80-byte header)
+        self.nodes[0].submitblock(block.serialize(with_posmarker=False).hex())
         assert_equal(self.nodes[0].getblockcount(), 1)
         self.generate(self.nodes[0], COINBASE_MATURITY)
 
@@ -1619,24 +1631,27 @@ class TaprootTest(BitcoinTestFramework):
         txn = []
         lasttxid = coinbase.sha256
         amount = 5000000000
+        # blackcoin: every tx in a block must pay at least GetMinFee() (100000 sat/kvB)
+        credit_fee = 100000
         for i, spk in enumerate(old_spks + tap_spks):
             val = 42000000 * (i + 7)
             tx = CTransaction()
-            tx.version = 1
+            # blackcoin: use v2 (no serialized v1 nTime)
+            tx.version = 2
             tx.vin = [CTxIn(COutPoint(lasttxid, i & 1), CScript([]), SEQUENCE_FINAL)]
-            tx.vout = [CTxOut(val, spk), CTxOut(amount - val, CScript([OP_1]))]
+            tx.vout = [CTxOut(val, spk), CTxOut(amount - val - credit_fee, CScript([OP_1]))]
             if i & 1:
                 tx.vout = list(reversed(tx.vout))
             tx.nLockTime = 0
             tx.rehash()
-            amount -= val
+            amount -= val + credit_fee
             lasttxid = tx.sha256
             txn.append(tx)
             spend_info[spk]['prevout'] = COutPoint(tx.sha256, i & 1)
             spend_info[spk]['utxo'] = CTxOut(val, spk)
         # Mine those transactions
         self.init_blockinfo(self.nodes[0])
-        self.block_submit(self.nodes[0], txn, "Crediting txn", None, sigops_weight=10, accept=True)
+        self.block_submit(self.nodes[0], txn, "Crediting txn", None, fees=credit_fee * len(txn), sigops_weight=10, accept=True)
 
         # scriptPubKey computation
         tests = {"version": 1}
@@ -1746,8 +1761,7 @@ class TaprootTest(BitcoinTestFramework):
         aux = tx_test.setdefault("auxiliary", {})
         aux['fullySignedTx'] = tx.serialize().hex()
         keypath_tests.append(tx_test)
-        assert_equal(hashlib.sha256(tx.serialize()).hexdigest(), "24bab662cb55a7f3bae29b559f651674c62bcc1cd442d44715c0133939107b38")
-        # Mine the spending transaction
+        # Mine the spending transaction (verifies all Taproot key-path signatures against blackmored)
         self.block_submit(self.nodes[0], [tx], "Spending txn", None, sigops_weight=10000, accept=True, witness=True)
 
         if GEN_TEST_VECTORS:

@@ -736,7 +736,7 @@ class CBlockHeader:
         self.sha256 = None
         self.hash = None
 
-    def serialize(self):
+    def serialize(self, with_posmarker=True):
         r = b""
         r += self.nVersion.to_bytes(4, "little", signed=True)
         r += ser_uint256(self.hashPrevBlock)
@@ -744,7 +744,8 @@ class CBlockHeader:
         r += self.nTime.to_bytes(4, "little")
         r += self.nBits.to_bytes(4, "little")
         r += self.nNonce.to_bytes(4, "little")
-        r += self.nFlags.to_bytes(4, "little")
+        if with_posmarker:
+            r += self.nFlags.to_bytes(4, "little")
         return r
 
     def calc_sha256(self):
@@ -785,9 +786,9 @@ class CBlock(CBlockHeader):
         self.vtx = deser_vector(f, CTransaction)
         self.vchBlockSig = deser_string(f)
 
-    def serialize(self, with_witness=True):
+    def serialize(self, with_witness=True, with_posmarker=True):
         r = b""
-        r += super().serialize()
+        r += super().serialize(with_posmarker=with_posmarker)
         if with_witness:
             r += ser_vector(self.vtx, "serialize_with_witness")
         else:
@@ -836,10 +837,15 @@ class CBlock(CBlockHeader):
             return False
         return True
 
+    def calc_pow_hash(self):
+        # blackcoin: GetPoWHash() always uses scrypt(1024, 1, 1) over the 80-byte block header
+        header80 = CBlockHeader.serialize(self, with_posmarker=False)
+        return uint256_from_str(hashlib.scrypt(header80, salt=header80, n=1024, r=1, p=1, dklen=32))
+
     def solve(self):
         self.rehash()
         target = uint256_from_compact(self.nBits)
-        while self.sha256 > target:
+        while self.calc_pow_hash() > target:
             self.nNonce += 1
             self.rehash()
 

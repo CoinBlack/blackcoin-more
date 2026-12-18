@@ -32,7 +32,8 @@ class WalletDescriptorTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
-        self.extra_args = [['-keypool=100']]
+        # blackcoin: disable background PoSMiner so SignKey creation does not consume keypool slot 0
+        self.extra_args = [['-keypool=100', '-staking=0']]
         self.wallet_names = []
 
     def skip_test_if_missing_module(self):
@@ -101,12 +102,13 @@ class WalletDescriptorTest(BitcoinTestFramework):
 
     def test_concurrent_writes(self):
         self.log.info("Test sqlite concurrent writes are in the correct order")
-        self.restart_node(0, extra_args=["-unsafesqlitesync=0"])
+        self.restart_node(0, extra_args=["-unsafesqlitesync=0", "-staking=0"])
         self.nodes[0].createwallet(wallet_name="concurrency", blank=True)
         wallet = self.nodes[0].get_wallet_rpc("concurrency")
         # First import a descriptor that uses hardened dervation so that topping up
         # Will require writing a ton to db
-        wallet.importdescriptors([{"desc":descsum_create("wpkh(tprv8ZgxMBicQKsPeuVhWwi6wuMQGfPKi9Li5GtX35jVNknACgqe3CY4g5xgkfDDJcmtF7o1QnxWDRYw4H5P26PXq7sbcUkEqeR4fg3Kxp2tigg/0h/0h/*h)"), "timestamp": "now", "active": True}])
+        # blackcoin: regtest uses xprv (0x0488ade4) extended key prefix
+        wallet.importdescriptors([{"desc":descsum_create("wpkh(xprv9s21ZrQH143K46GArNrbnFjQxXy7UdJhjiyQAfK2tnHgR66Z3qCKALbEqV3ZJFPZsgGEQhLk44y8bRXdtt3b24c15qXwBHh1kaHuXByA16G/0h/0h/*h)"), "timestamp": "now", "active": True}])
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as thread:
             topup = thread.submit(wallet.keypoolrefill, newsize=1000)
 
@@ -244,8 +246,9 @@ class WalletDescriptorTest(BitcoinTestFramework):
 
         self.log.info("Test that unlock is needed when deriving only hardened keys in an encrypted wallet")
         with WalletUnlock(send_wrpc, "pass"):
+            # blackcoin: regtest uses xprv (0x0488ade4) extended key prefix
             send_wrpc.importdescriptors([{
-                "desc": "wpkh(tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK/0h/*h)#y4dfsj7n",
+                "desc": descsum_create("wpkh(xprv9s21ZrQH143K2JF8RafpqtKiTbsbaxEeUaMnNHsm5o6wCW3z8ySyH4UxFVSfZ8n7ESu7fgir8imbZKLYVBxFPND1pniTZ81vKfd45EHKX73/0h/*h)"),
                 "timestamp": "now",
                 "range": [0,10],
                 "active": True
