@@ -813,12 +813,6 @@ public:
             notifications.transactionAddedToMempool(entry.GetSharedTx());
         }
     }
-    bool isTaprootActive() const override
-    {
-        LOCK(::cs_main);
-        const CBlockIndex* tip = Assert(m_node.chainman)->ActiveChain().Tip();
-        return DeploymentActiveAfter(tip, *m_node.chainman, Consensus::DEPLOYMENT_TAPROOT);
-    }
     CBlockIndex* getTip() const override
     {
         LOCK(::cs_main);
