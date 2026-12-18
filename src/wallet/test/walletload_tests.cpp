@@ -3,6 +3,9 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
 #include <key_io.h>
+#include <script/descriptor.h>
+#include <script/signingprovider.h>
+#include <util/strencodings.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
 #include <test/util/logging.h>
@@ -254,6 +257,60 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_ignores_unsupported_witness_address_book, Te
     BOOST_CHECK(records.count(MakeSerializeData(DBKeys::NAME, unsupported_v14)) == 1U);
     BOOST_CHECK(records.count(MakeSerializeData(DBKeys::PURPOSE, unsupported_v14)) == 1U);
     BOOST_CHECK(records.count(MakeSerializeData(DBKeys::DESTDATA, unsupported_v14, std::string{"used"})) == 1U);
+}
+
+// blackcoin: verify SetAddressBook()/ImportScriptPubKeys()/AddWalletDescriptor() do not write
+// address-book rows for unsupported witness destinations that LoadAddressBookRecords() would
+// ignore on the next wallet load.
+BOOST_FIXTURE_TEST_CASE(wallet_ignores_unsupported_witness_address_book_writes, TestingSetup)
+{
+    const CTxDestination unsupported_dest{WitnessUnknown{14U, std::vector<unsigned char>(32, 0x42)}};
+    const CScript v14_script = GetScriptForDestination(unsupported_dest);
+    const std::string unsupported_v14 = EncodeDestination(unsupported_dest);
+    BOOST_REQUIRE(!unsupported_v14.empty());
+    BOOST_REQUIRE(!IsValidDestination(DecodeDestination(unsupported_v14)));
+
+    // Legacy wallet paths: direct SetAddressBook() and raw script import with label.
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_REQUIRE(wallet.GetOrCreateLegacyScriptPubKeyMan() != nullptr);
+
+            BOOST_CHECK(wallet.SetAddressBook(unsupported_dest, "qq_v14_label", AddressPurpose::RECEIVE));
+            BOOST_CHECK(wallet.m_address_book.find(unsupported_dest) == wallet.m_address_book.end());
+            BOOST_CHECK(wallet.m_address_book.find(CNoDestination{}) == wallet.m_address_book.end());
+
+            BOOST_CHECK(wallet.ImportScriptPubKeys("qq_v14_imported", {v14_script}, /*have_solving_data=*/false, /*apply_label=*/true, /*timestamp=*/1));
+            BOOST_CHECK(wallet.m_address_book.find(unsupported_dest) == wallet.m_address_book.end());
+            BOOST_CHECK(wallet.m_address_book.find(CNoDestination{}) == wallet.m_address_book.end());
+        }
+
+        const auto& records = GetMockableDatabase(wallet).m_records;
+        BOOST_CHECK(records.count(MakeSerializeData(DBKeys::NAME, unsupported_v14)) == 0U);
+        BOOST_CHECK(records.count(MakeSerializeData(DBKeys::PURPOSE, unsupported_v14)) == 0U);
+    }
+
+    // Descriptor wallet path: AddWalletDescriptor() with a raw unknown-witness descriptor and label.
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        {
+            LOCK(wallet.cs_wallet);
+            wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+            FlatSigningProvider keys;
+            std::string parse_err;
+            auto desc = Parse("raw(" + HexStr(v14_script) + ")", keys, parse_err, /*require_checksum=*/false);
+            BOOST_REQUIRE(desc != nullptr);
+            WalletDescriptor w_desc(std::move(desc), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/0, /*next_index=*/0);
+            BOOST_REQUIRE(wallet.AddWalletDescriptor(w_desc, keys, "qq_v14_descriptor", /*internal=*/false) != nullptr);
+            BOOST_CHECK(wallet.m_address_book.find(unsupported_dest) == wallet.m_address_book.end());
+            BOOST_CHECK(wallet.m_address_book.find(CNoDestination{}) == wallet.m_address_book.end());
+        }
+
+        const auto& records = GetMockableDatabase(wallet).m_records;
+        BOOST_CHECK(records.count(MakeSerializeData(DBKeys::NAME, unsupported_v14)) == 0U);
+        BOOST_CHECK(records.count(MakeSerializeData(DBKeys::PURPOSE, unsupported_v14)) == 0U);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -17,6 +17,7 @@
 #include <pos.h>
 #include <pow.h>
 #include <rpc/server.h>
+#include <script/descriptor.h>
 #include <script/solver.h>
 #include <streams.h>
 #include <test/util/logging.h>
@@ -1370,11 +1371,13 @@ BOOST_FIXTURE_TEST_CASE(checkkernel_mtp_guard_and_pos_template, TestChain100Setu
 
 // blackcoin: verify LegacyScriptPubKeyMan::MigrateToDescriptor() emits a parseable raw(...)
 // descriptor (not unparseable addr(...)) for watch-only WitnessUnknown scripts on both
-// mixed legacy wallets (out.watch_descs) and watch-only legacy wallets (out.desc_spkms).
+// mixed legacy wallets (out.watch_descs) and watch-only legacy wallets (out.desc_spkms),
+// and that the migrated watch-only wallet reloads cleanly.
 BOOST_FIXTURE_TEST_CASE(migrate_legacy_watchonly_unknown_witness_script, TestingSetup)
 {
     const CScript v14_script = GetScriptForDestination(WitnessUnknown{14U, std::vector<unsigned char>(32, 0x42)});
     const std::string expected_prefix = "raw(" + HexStr(v14_script) + ")#";
+    MockableData reloaded_records;
 
     // 1. Mixed legacy wallet (private keys enabled -> watch-only scripts emitted to out.watch_descs)
     {
@@ -1426,6 +1429,22 @@ BOOST_FIXTURE_TEST_CASE(migrate_legacy_watchonly_unknown_witness_script, Testing
             }
         }
         BOOST_CHECK(found_raw);
+
+        // Exercise the migration cleanup and verify the resulting descriptor wallet reloads.
+        BOOST_REQUIRE(WalletBatch(wallet.GetDatabase()).WriteBestBlock(CBlockLocator{}));
+        wallet.CacheNewScriptPubKeys({v14_script}, legacy_spkm);
+        bilingual_str error;
+        BOOST_REQUIRE(wallet.ApplyMigrationData(*migrated, error));
+        reloaded_records = GetMockableDatabase(wallet).m_records;
+    }
+
+    {
+        const std::shared_ptr<CWallet> reloaded(new CWallet(m_node.chain.get(), "", CreateMockableWalletDatabase(reloaded_records)));
+        BOOST_CHECK_EQUAL(reloaded->LoadWallet(), DBErrors::LOAD_OK);
+        BOOST_CHECK(reloaded->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
+        BOOST_CHECK(reloaded->GetLegacyScriptPubKeyMan() == nullptr);
+        LOCK(reloaded->cs_wallet);
+        BOOST_CHECK(reloaded->IsMine(v14_script) != ISMINE_NO);
     }
 }
 
