@@ -53,11 +53,13 @@ FUZZ_TARGET(script, .init = initialize_script)
     }
 
     TxoutType which_type;
-    bool is_standard_ret = IsStandard(script, std::nullopt, which_type);
+    // blackcoin: pass witnessEnabled=true and allow WITNESS_UNKNOWN to be non-standard
+    bool is_standard_ret = IsStandard(script, std::nullopt, which_type, /*witnessEnabled=*/true);
     if (!is_standard_ret) {
         assert(which_type == TxoutType::NONSTANDARD ||
                which_type == TxoutType::NULL_DATA ||
-               which_type == TxoutType::MULTISIG);
+               which_type == TxoutType::MULTISIG ||
+               which_type == TxoutType::WITNESS_UNKNOWN);
     }
     if (which_type == TxoutType::NONSTANDARD) {
         assert(!is_standard_ret);
@@ -81,7 +83,8 @@ FUZZ_TARGET(script, .init = initialize_script)
     if (which_type == TxoutType::NONSTANDARD ||
         which_type == TxoutType::NULL_DATA ||
         which_type == TxoutType::MULTISIG) {
-        assert(!extract_destination_ret);
+        // blackcoin: ExtractDestination() returns true for an empty scriptPubKey (PoS coinstake dummy output)
+        assert(extract_destination_ret == script.empty());
     }
 
     const FlatSigningProvider signing_provider;
