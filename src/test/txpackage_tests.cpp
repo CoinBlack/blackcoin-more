@@ -22,7 +22,7 @@
 BOOST_AUTO_TEST_SUITE(txpackage_tests)
 // A fee amount that is above 1sat/vB but below 5sat/vB for most transactions created within these
 // unit tests.
-static const CAmount low_fee_amt{200};
+[[maybe_unused]] static const CAmount low_fee_amt{200};
 
 // Create placeholder transactions that have no meaning.
 inline CTransactionRef create_placeholder_tx(size_t num_inputs, size_t num_outputs)
@@ -618,8 +618,7 @@ BOOST_FIXTURE_TEST_CASE(package_witness_swap_tests, TestChain100Setup)
 
     // blackcoin: skip the mixed rolling-min-fee CPFP subtest below because Blackcoin uses a fixed
     // GetMinFee() (100000 sat/kvB) and has CTxMemPool::GetMinFee() rolling mempool min fee disabled.
-    return;
-
+#if 0
     // A package Package{parent1, parent2, parent3, child} where the parents are a mixture of
     // identical-tx-in-mempool, same-txid-different-witness-in-mempool, and new transactions.
     Package package_mixed;
@@ -732,6 +731,7 @@ BOOST_FIXTURE_TEST_CASE(package_witness_swap_tests, TestChain100Setup)
             BOOST_CHECK(it_child->second.m_wtxids_fee_calculations.value() == expected_wtxids);
         }
     }
+#endif
 }
 
 // blackcoin: skipped because Blackcoin uses a fixed GetMinFee() (100000 sat/kvB) without
@@ -739,9 +739,7 @@ BOOST_FIXTURE_TEST_CASE(package_witness_swap_tests, TestChain100Setup)
 BOOST_TEST_DECORATOR(*boost::unit_test::disabled())
 BOOST_FIXTURE_TEST_CASE(package_cpfp_tests, TestChain100Setup)
 {
-    // Guard against explicit `-t txpackage_tests` re-enabling disabled child test cases in Boost.Test.
-    return;
-
+#if 0
     mineBlocks(5);
     MockMempoolMinFee(CFeeRate(5000));
     LOCK(::cs_main);
@@ -951,15 +949,14 @@ BOOST_FIXTURE_TEST_CASE(package_cpfp_tests, TestChain100Setup)
         expected_pool_size += 1;
         BOOST_CHECK_EQUAL(m_node.mempool->size(), expected_pool_size);
     }
+#endif
 }
 
 // blackcoin: skipped because RBF is disabled in Blackcoin.
 BOOST_TEST_DECORATOR(*boost::unit_test::disabled())
 BOOST_FIXTURE_TEST_CASE(package_rbf_tests, TestChain100Setup)
 {
-    // Guard against explicit `-t txpackage_tests` re-enabling disabled child test cases in Boost.Test.
-    return;
-
+#if 0
     mineBlocks(5);
     LOCK(::cs_main);
     size_t expected_pool_size = m_node.mempool->size();
@@ -1098,6 +1095,6 @@ BOOST_FIXTURE_TEST_CASE(package_rbf_tests, TestChain100Setup)
 
         BOOST_CHECK_EQUAL(m_node.mempool->size(), expected_pool_size);
     }
-
+#endif
 }
 BOOST_AUTO_TEST_SUITE_END()
