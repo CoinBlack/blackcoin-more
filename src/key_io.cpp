@@ -65,10 +65,14 @@ public:
         return bech32::Encode(bech32::Encoding::BECH32M, m_params.Bech32HRP(), data);
     }
 
+    // blackcoin: intentionally kept intact for displaying historical/on-chain unknown-witness
+    // outputs (decoderawtransaction, getblock, etc.). DecodeDestination() rejects v2..v16 and
+    // non-32-byte v1, so EncodeDestination/DecodeDestination deliberately do not round-trip
+    // for WitnessUnknown (or PayToAnchor).
     std::string operator()(const WitnessUnknown& id) const
     {
         const std::vector<unsigned char>& program = id.GetWitnessProgram();
-        if (id.GetWitnessVersion() < 1 || id.GetWitnessVersion() > 16 || program.size() < 2 || program.size() > 40) {
+        if (id.GetWitnessVersion() < 1 || id.GetWitnessVersion() > 16 || program.size() < 2 || program.size() > BECH32_WITNESS_PROG_MAX_LEN) {
             return {};
         }
         std::vector<unsigned char> data = {(unsigned char)id.GetWitnessVersion()};
@@ -184,11 +188,16 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
                 return CNoDestination();
             }
 
-            if (version == 1 && data.size() == WITNESS_V1_TAPROOT_SIZE) {
-                static_assert(WITNESS_V1_TAPROOT_SIZE == WitnessV1Taproot::size());
-                WitnessV1Taproot tap;
-                std::copy(data.begin(), data.end(), tap.begin());
-                return tap;
+            if (version == 1) {
+                if (data.size() == WITNESS_V1_TAPROOT_SIZE) {
+                    static_assert(WITNESS_V1_TAPROOT_SIZE == WitnessV1Taproot::size());
+                    WitnessV1Taproot tap;
+                    std::copy(data.begin(), data.end(), tap.begin());
+                    return tap;
+                }
+                // blackcoin: reject non-32-byte v1 programs (mempool policy already rejects WITNESS_UNKNOWN)
+                error_str = strprintf("Invalid Bech32 v1 address program size (%d %s), expected %d", data.size(), byte_str, WITNESS_V1_TAPROOT_SIZE);
+                return CNoDestination();
             }
 
             if (version > 16) {
@@ -196,12 +205,11 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
                 return CNoDestination();
             }
 
-            if (data.size() < 2 || data.size() > BECH32_WITNESS_PROG_MAX_LEN) {
-                error_str = strprintf("Invalid Bech32 address program size (%d %s)", data.size(), byte_str);
-                return CNoDestination();
-            }
-
-            return WitnessUnknown{version, data};
+            // blackcoin: reject unassigned/unsupported witness versions v2..v16 (both mempool policy
+            // and Protocol V3.2 block validation reject them; rejecting here prevents validateaddress
+            // false positives and stuck CommitTransaction() sends to incompatible fork addresses).
+            error_str = strprintf("Unsupported Bech32 witness version %d (only v0 and v1 are supported)", version);
+            return CNoDestination();
         } else {
             error_str = strprintf("Invalid padding in Bech32 data section");
             return CNoDestination();

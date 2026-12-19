@@ -10,6 +10,7 @@
 #include <rpc/server_util.h>
 #include <wallet/rpc/util.h>
 #include <wallet/rpc/staking.h>
+#include <wallet/staking.h>
 #include <wallet/wallet.h>
 #include <node/context.h>
 #include <node/miner.h>
@@ -231,7 +232,7 @@ static RPCHelpMan reservebalance()
     };
 }
 
-static RPCHelpMan checkkernel()
+RPCHelpMan checkkernel()
 {
     return RPCHelpMan{"checkkernel",
                 "\nCheck if one of given inputs is a kernel input at the moment.\n",
@@ -261,7 +262,7 @@ static RPCHelpMan checkkernel()
                             }},
                         {RPCResult::Type::STR_HEX, "blocktemplate", /*optional=*/true, "Hex-encoded block template (only present if found and createblocktemplate are true)"},
                         {RPCResult::Type::NUM, "blocktemplatefees", /*optional=*/true, "Total fees in satoshis for the block template (only present if found and createblocktemplate are true)"},
-                        {RPCResult::Type::STR_HEX, "blocktemplatesignkey", /*optional=*/true, "Hex-encoded public key for signing the block template (only present if found and createblocktemplate are true)"},
+                        {RPCResult::Type::STR_HEX, "blocktemplatesignkey", /*optional=*/true, "Hex-encoded public key from the wallet's persistent legacy SignKey for signing the block template (requires a legacy address descriptor; only present if found and createblocktemplate are true)"},
                     },
                 },
                 RPCExamples{
@@ -320,6 +321,14 @@ static RPCHelpMan checkkernel()
         parsed_inputs.emplace_back(txid, static_cast<uint32_t>(nOutput));
     }
 
+    // blackcoin: match CreateNewBlock() MTP guard so checkkernel never reports a
+    // kernel timestamp that ContextualCheckBlockHeader() would reject as time-too-old.
+    if (nTime <= pindexPrev->GetMedianTimePast()) {
+        UniValue result(UniValue::VOBJ);
+        result.pushKV("found", false);
+        return result;
+    }
+
     constexpr size_t MAX_STAKE_CACHE_ENTRIES = 10000;
     bool fStakeCache = gArgs.GetBoolArg("-stakecache", node::DEFAULT_STAKE_CACHE);
     if (fStakeCache) {
@@ -356,25 +365,20 @@ static RPCHelpMan checkkernel()
     if (!fCreateBlockTemplate)
         return result;
 
-    if (!pwallet->IsLocked())
-        pwallet->TopUpKeyPool();
-
     bool fPoSCancel = false;
     int64_t nFees;
     BlockAssembler::Options options;
-    // CreateNewBlock() with pwallet == nullptr builds a PoW-shaped template (no coinstake yet);
-    // skip TestBlockValidity so it doesn't fail with reject-pow past nLastPOWBlock on mainnet,
-    // and pass the masked PoS timestamp so addPackageTxs() excludes mid-slot v1 txs and reserves coinstake weight.
+    // blackcoin: CreateNewBlock() with pwallet == nullptr and pos_block_time set builds a
+    // PoS-shaped template (PoS nBits, empty coinbase, masked nTime, BLOCK_PROOF_OF_STAKE,
+    // and +12,000 weight reserve for the external coinstake). Skip TestBlockValidity because
+    // the external staker inserts and signs vtx[1] (coinstake) and updates the witness commitment.
     options.test_block_validity = false;
-    options.pos_block_time = nTime;
+    options.pos_block_time = static_cast<uint32_t>(nTime);
     std::unique_ptr<node::CBlockTemplate> pblocktemplate(BlockAssembler{active_chainstate, &mempool, options}.CreateNewBlock(CScript(), nullptr, &fPoSCancel, &nFees));
     if (!pblocktemplate.get())
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
 
     CBlock *pblock = &pblocktemplate->block;
-    CMutableTransaction coinstakeTx(*pblock->vtx[0]);
-    pblock->nTime = coinstakeTx.nTime = nTime;
-    pblock->vtx[0] = MakeTransactionRef(std::move(coinstakeTx));
 
     CDataStream ss(SER_DISK);
     ss << TX_WITH_WITNESS(*pblock);
@@ -382,25 +386,17 @@ static RPCHelpMan checkkernel()
     result.pushKV("blocktemplate", HexStr(ss));
     result.pushKV("blocktemplatefees", nFees);
 
-    if (!pwallet->CanGetAddresses(true)) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error: This wallet has no available keys");
+    // blackcoin: use shared SignKey lookup/creation helper matching PoSMiner and CreateCoinStake
+    // (strictly legacy PKHash, untagging stale non-PKHash SIGNKEY entries, never consuming extra keys).
+    auto signkey_res = GetOrCreateSignKey(*pwallet);
+    if (!signkey_res) {
+        throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(signkey_res).original);
     }
-
-    // Prepare reserve destination (must yield a 20-byte key hash for CKeyID / GetPubKey;
-    // Bech32m Taproot returns a 32-byte x-only pubkey and P2SH-SegWit returns a script hash).
-    CTxDestination dest;
-    if (auto op_dest = pwallet->GetNewChangeDestination(OutputType::LEGACY)) {
-        dest = *op_dest;
-    } else if (auto op_dest_bech32 = pwallet->GetNewChangeDestination(OutputType::BECH32)) {
-        dest = *op_dest_bech32;
-    } else {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Keypool ran out, please call keypoolrefill first");
-    }
+    const CTxDestination& dest = *signkey_res;
     std::vector<valtype> vSolutionsTmp;
     CScript scriptPubKeyTmp = GetScriptForDestination(dest);
     const TxoutType whichType = Solver(scriptPubKeyTmp, vSolutionsTmp);
-    if ((whichType != TxoutType::PUBKEYHASH && whichType != TxoutType::WITNESS_V0_KEYHASH) ||
-        vSolutionsTmp.empty() || vSolutionsTmp[0].size() != 20) {
+    if (whichType != TxoutType::PUBKEYHASH || vSolutionsTmp.empty() || vSolutionsTmp[0].size() != 20) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: failed to derive signing key");
     }
     std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(scriptPubKeyTmp);

@@ -14,11 +14,16 @@
 #include <key_io.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
+#include <pos.h>
+#include <pow.h>
 #include <rpc/server.h>
+#include <script/descriptor.h>
 #include <script/solver.h>
+#include <streams.h>
 #include <test/util/logging.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <util/strencodings.h>
 #include <util/translation.h>
 #include <validation.h>
 #include <validationinterface.h>
@@ -26,6 +31,7 @@
 #include <wallet/context.h>
 #include <wallet/receive.h>
 #include <wallet/spend.h>
+#include <wallet/staking.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
 
@@ -38,6 +44,8 @@ namespace wallet {
 RPCHelpMan importmulti();
 RPCHelpMan dumpwallet();
 RPCHelpMan importwallet();
+RPCHelpMan checkkernel();
+RPCHelpMan optimizeutxoset();
 
 // Blackcoin
 /*
@@ -128,13 +136,20 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK(result.last_failed_block.IsNull());
         BOOST_CHECK_EQUAL(result.last_scanned_block, newTip->GetBlockHash());
         BOOST_CHECK_EQUAL(*result.last_scanned_height, newTip->nHeight);
-        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 100 * COIN);
+        // blackcoin: PoW block subsidy is 10000 BLK (2 blocks scanned = 20000 BLK)
+        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 20000 * COIN);
 
         {
             CBlockLocator locator;
             BOOST_CHECK(WalletBatch{wallet.GetDatabase()}.ReadBestBlock(locator));
             BOOST_CHECK(!locator.IsNull());
         }
+    }
+
+    // blackcoin: pruning is removed; unlink the older block file directly to simulate missing/corrupted block data.
+    {
+        const FlatFilePos old_pos = WITH_LOCK(cs_main, return oldTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(old_pos)));
     }
 
     // Verify ScanForWalletTransactions only picks transactions in the new block
@@ -155,7 +170,14 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK_EQUAL(result.last_failed_block, oldTip->GetBlockHash());
         BOOST_CHECK_EQUAL(result.last_scanned_block, newTip->GetBlockHash());
         BOOST_CHECK_EQUAL(*result.last_scanned_height, newTip->nHeight);
-        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 50 * COIN);
+        // blackcoin: PoW block subsidy is 10000 BLK (1 block scanned = 10000 BLK)
+        BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 10000 * COIN);
+    }
+
+    // blackcoin: unlink the remaining block file directly to simulate missing/corrupted block data.
+    {
+        const FlatFilePos new_pos = WITH_LOCK(cs_main, return newTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(new_pos)));
     }
 
     // Verify ScanForWalletTransactions scans no blocks.
@@ -187,17 +209,11 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     CBlockIndex* newTip = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
 
-    // Blackcoin
-    /*
-    // Prune the older block file.
-    int file_number;
+    // blackcoin: pruning is removed; unlink the older block file directly to simulate missing/corrupted block data.
     {
-        LOCK(cs_main);
-        file_number = oldTip->GetBlockPos().nFile;
-        Assert(m_node.chainman)->m_blockman.PruneOneBlockFile(file_number);
+        const FlatFilePos old_pos = WITH_LOCK(cs_main, return oldTip->GetBlockPos());
+        BOOST_REQUIRE(fs::remove(Assert(m_node.chainman)->m_blockman.GetBlockPosFilename(old_pos)));
     }
-    m_node.chainman->m_blockman.UnlinkPrunedFiles({file_number});
-    */
 
     // Verify importmulti RPC returns failure for a key whose creation time is
     // before the missing block, and success for a key whose creation time is
@@ -230,12 +246,13 @@ BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
         request.params.push_back(std::move(keys));
 
         UniValue response = importmulti().HandleRequest(request);
+        // blackcoin: matches backup.cpp message (no pruning mention, blackmored log)
         BOOST_CHECK_EQUAL(response.write(),
             strprintf("[{\"success\":false,\"error\":{\"code\":-1,\"message\":\"Rescan failed for key with creation "
                       "timestamp %d. There was an error reading a block from time %d, which is after or within %d "
                       "seconds of key creation, and could contain transactions pertaining to the key. As a result, "
                       "transactions and coins using this key may not appear in the wallet. This error could be caused "
-                      "by pruning or data corruption (see bitcoind log for details) and could be dealt with by "
+                      "by data corruption (see blackmored log for details) and could be dealt with by "
                       "downloading and rescanning the relevant blocks (see -reindex option and rescanblockchain "
                       "RPC).\"}},{\"success\":true}]",
                               0, oldTip->GetBlockTimeMax(), TIMESTAMP_WINDOW));
@@ -377,7 +394,8 @@ BOOST_FIXTURE_TEST_CASE(coin_mark_dirty_immature_credit, TestChain100Setup)
     // credit amount is calculated.
     wtx.MarkDirty();
     AddKey(wallet, coinbaseKey);
-    BOOST_CHECK_EQUAL(CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE), 50*COIN);
+    // blackcoin: PoW block subsidy is 10000 BLK
+    BOOST_CHECK_EQUAL(CachedTxGetImmatureCredit(wallet, wtx, ISMINE_SPENDABLE), 10000*COIN);
 }
 
 static int64_t AddTx(ChainstateManager& chainman, CWallet& wallet, uint32_t lockTime, int64_t mockTime, int64_t blockTime)
@@ -426,9 +444,10 @@ BOOST_AUTO_TEST_CASE(ComputeTimeSmart)
     // min(block time, clock time).
     BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 4, 500, 390), 400);
 
-    // If there are future entries, new transaction should use time of the
-    // newest entry that is no more than 300 seconds ahead of the clock time.
-    BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 5, 50, 600), 300);
+    // blackcoin: ComputeTimeSmart tolerates future entries up to 16 seconds ahead (Blackcoin future drift),
+    // not Bitcoin's 300 seconds. Entries within 16s ahead are used; entries > 16s ahead are ignored.
+    BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 5, 290, 600), 300);
+    BOOST_CHECK_EQUAL(AddTx(*m_node.chainman, m_wallet, 6, 50, 600), 50);
 }
 
 void TestLoadWallet(const std::string& name, DatabaseFormat format, std::function<void(std::shared_ptr<CWallet>)> f)
@@ -610,9 +629,11 @@ public:
 BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
 {
     std::string coinbaseAddress = coinbaseKey.GetPubKey().GetID().ToString();
+    // blackcoin: regtest nCoinbaseMaturity=10 on a 101-block chain yields 91 mature coinbases of 10000 BLK each
+    const size_t initial_mature = 101 - Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
 
-    // Confirm ListCoins initially returns 1 coin grouped under coinbaseKey
-    // address.
+    // Confirm ListCoins initially returns all mature coinbase coins grouped
+    // under coinbaseKey address.
     std::map<CTxDestination, std::vector<COutput>> list;
     {
         LOCK(wallet->cs_wallet);
@@ -620,10 +641,10 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 1U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature);
 
-    // Check initial balance from one mature coinbase transaction.
-    BOOST_CHECK_EQUAL(50 * COIN, WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet).GetTotalAmount()));
+    // Check initial balance from mature coinbase transactions.
+    BOOST_CHECK_EQUAL(static_cast<CAmount>(initial_mature) * 10000 * COIN, WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet).GetTotalAmount()));
 
     // Add a transaction creating a change address, and confirm ListCoins still
     // returns the coin associated with the change address underneath the
@@ -636,12 +657,12 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature + 1);
 
-    // Lock both coins. Confirm number of available coins drops to 0.
+    // Lock all coins. Confirm number of available coins drops to 0.
     {
         LOCK(wallet->cs_wallet);
-        BOOST_CHECK_EQUAL(AvailableCoinsListUnspent(*wallet).Size(), 2U);
+        BOOST_CHECK_EQUAL(AvailableCoinsListUnspent(*wallet).Size(), initial_mature + 1);
     }
     for (const auto& group : list) {
         for (const auto& coin : group.second) {
@@ -661,7 +682,7 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     }
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
-    BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+    BOOST_CHECK_EQUAL(list.begin()->second.size(), initial_mature + 1);
 }
 
 void TestCoinsResult(ListCoinsTest& context, OutputType out_type, CAmount amount,
@@ -683,9 +704,9 @@ BOOST_FIXTURE_TEST_CASE(BasicOutputTypesTest, ListCoinsTest)
     std::map<OutputType, size_t> expected_coins_sizes;
     for (const auto& out_type : OUTPUT_TYPES) { expected_coins_sizes[out_type] = 0U; }
 
-    // Verify our wallet has one usable coinbase UTXO before starting
-    // This UTXO is a P2PK, so it should show up in the Other bucket
-    expected_coins_sizes[OutputType::UNKNOWN] = 1U;
+    // blackcoin: verify our wallet has the expected mature P2PK coinbase UTXOs before starting
+    // (regtest nCoinbaseMaturity=10 on a 101-block chain yields 91 mature P2PK UTXOs in the Other bucket)
+    expected_coins_sizes[OutputType::UNKNOWN] = 101 - Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
     CoinsResult available_coins = WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet));
     BOOST_CHECK_EQUAL(available_coins.Size(), expected_coins_sizes[OutputType::UNKNOWN]);
     BOOST_CHECK_EQUAL(available_coins.coins[OutputType::UNKNOWN].size(), expected_coins_sizes[OutputType::UNKNOWN]);
@@ -1029,6 +1050,402 @@ BOOST_AUTO_TEST_CASE(address_purpose_signkey_roundtrip)
     // Unknown string returns empty optional.
     BOOST_CHECK(!PurposeFromString("unknown").has_value());
     BOOST_CHECK(!PurposeFromString("").has_value());
+}
+
+// blackcoin: verify unsupported kernel script types (e.g. P2SH-SegWit, P2WSH) are
+// excluded from AvailableCoinsForStaking / SelectCoinsForStaking / GetStakeWeight
+// (including with a nonzero reserve balance) and rejected by optimizeutxoset().
+BOOST_FIXTURE_TEST_CASE(staking_supported_scripts_and_weight, TestChain100Setup)
+{
+    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CTxDestination dest_p2sh, dest_p2pkh, dest_p2wpkh, dest_p2tr;
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetupDescriptorScriptPubKeyMans();
+        dest_p2sh = *Assert(wallet->GetNewDestination(OutputType::P2SH_SEGWIT, ""));
+        dest_p2pkh = *Assert(wallet->GetNewDestination(OutputType::LEGACY, ""));
+        dest_p2wpkh = *Assert(wallet->GetNewDestination(OutputType::BECH32, ""));
+        dest_p2tr = *Assert(wallet->GetNewDestination(OutputType::BECH32M, ""));
+    }
+
+    BOOST_CHECK(!IsStakingSupportedScript(GetScriptForDestination(dest_p2sh)));
+    BOOST_CHECK(!IsStakingSupportedScript(GetScriptForDestination(WitnessV0ScriptHash(CScript() << OP_TRUE))));
+    BOOST_CHECK(!IsStakingSupportedScript(GetScriptForMultisig(1, {coinbaseKey.GetPubKey()})));
+    BOOST_CHECK(IsStakingSupportedScript(GetScriptForRawPubKey(coinbaseKey.GetPubKey())));
+    BOOST_CHECK(IsStakingSupportedScript(GetScriptForDestination(dest_p2pkh)));
+    BOOST_CHECK(IsStakingSupportedScript(GetScriptForDestination(dest_p2wpkh)));
+    BOOST_CHECK(IsStakingSupportedScript(GetScriptForDestination(dest_p2tr)));
+
+    // Fund wallet with 1 large unsupported P2SH-SegWit UTXO (5000 BLK) and
+    // 3 supported UTXOs (1000 BLK each: P2PKH, P2WPKH, P2TR).
+    CMutableTransaction mtx;
+    mtx.vin.push_back(CTxIn{m_coinbase_txns[0]->GetHash(), 0});
+    mtx.vout.emplace_back(5000 * COIN, GetScriptForDestination(dest_p2sh));
+    mtx.vout.emplace_back(1000 * COIN, GetScriptForDestination(dest_p2pkh));
+    mtx.vout.emplace_back(1000 * COIN, GetScriptForDestination(dest_p2wpkh));
+    mtx.vout.emplace_back(1000 * COIN, GetScriptForDestination(dest_p2tr));
+    {
+        FillableSigningProvider keystore;
+        keystore.AddKey(coinbaseKey);
+        std::map<COutPoint, Coin> coins;
+        coins[mtx.vin[0].prevout].out = m_coinbase_txns[0]->vout[0];
+        std::map<int, bilingual_str> input_errors;
+        BOOST_REQUIRE(SignTransaction(mtx, &keystore, coins, SIGHASH_ALL, input_errors));
+    }
+
+    const CScript cb_script = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
+    CreateAndProcessBlock({mtx}, cb_script);
+    const int maturity = Assert(m_node.chainman)->GetConsensus().nCoinbaseMaturity;
+    for (int i = 0; i < maturity; ++i) {
+        CreateAndProcessBlock({}, cb_script);
+    }
+
+    {
+        LOCK2(wallet->cs_wallet, Assert(m_node.chainman)->GetMutex());
+        const auto& active = m_node.chainman->ActiveChain();
+        wallet->SetLastBlockProcessed(active.Height(), active.Tip()->GetBlockHash());
+    }
+    {
+        WalletRescanReserver reserver(*wallet);
+        BOOST_REQUIRE(reserver.reserve());
+        const uint256 genesis_hash = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Genesis()->GetBlockHash());
+        BOOST_REQUIRE_EQUAL(wallet->ScanForWalletTransactions(genesis_hash, /*start_height=*/0, /*max_height=*/{}, reserver, /*fUpdate=*/false, /*save_progress=*/false).status, CWallet::ScanResult::SUCCESS);
+    }
+
+    // Only the 3 supported outputs must be eligible for staking and counted as weight.
+    std::vector<std::pair<const CWalletTx*, unsigned int>> vCoins;
+    {
+        LOCK(wallet->cs_wallet);
+        AvailableCoinsForStaking(*wallet, vCoins);
+    }
+    BOOST_CHECK_EQUAL(vCoins.size(), 3U);
+    for (const auto& [wtx, n] : vCoins) {
+        BOOST_CHECK(IsStakingSupportedScript(wtx->tx->vout[n].scriptPubKey));
+    }
+    BOOST_CHECK_EQUAL(GetStakeWeight(*wallet), static_cast<uint64_t>(3000 * COIN));
+
+    // With a reserve balance (5500 BLK, target = 2500 BLK), the 5000 BLK P2SH-SegWit UTXO
+    // must NOT satisfy the target and starve the supported coins.
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->m_reserve_balance = 5500 * COIN;
+        std::set<std::pair<const CWalletTx*, unsigned int>> setCoins;
+        CAmount nValueIn = 0;
+        CAmount nTarget = 2500 * COIN;
+        BOOST_REQUIRE(SelectCoinsForStaking(*wallet, nTarget, setCoins, nValueIn));
+        BOOST_CHECK_EQUAL(setCoins.size(), 3U);
+        BOOST_CHECK_EQUAL(nValueIn, 3000 * COIN);
+        for (const auto& [wtx, n] : setCoins) {
+            BOOST_CHECK(IsStakingSupportedScript(wtx->tx->vout[n].scriptPubKey));
+        }
+    }
+    BOOST_CHECK_EQUAL(GetStakeWeight(*wallet), static_cast<uint64_t>(3000 * COIN));
+
+    // Lock the 3 supported coins so only the mature 5000 BLK P2SH-SegWit UTXO remains unlocked;
+    // stake weight must drop to 0 instead of falsely reporting weight.
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->m_reserve_balance = 0;
+        for (const auto& [wtx, n] : vCoins) {
+            wallet->LockCoin(COutPoint(wtx->GetHash(), n));
+        }
+    }
+    BOOST_CHECK_EQUAL(GetStakeWeight(*wallet), 0U);
+
+    // optimizeutxoset() must reject non-stakeable target addresses (e.g. P2SH-SegWit),
+    // while still allowing migration from an unsupported fromAddress to supported destinations.
+    {
+        WalletContext context;
+        context.args = &m_args;
+        context.chain = m_node.chain.get();
+        AddWallet(context, wallet);
+
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(EncodeDestination(dest_p2sh));
+        request.params.push_back(1000);
+
+        bool rejected = false;
+        try {
+            optimizeutxoset().HandleRequest(request);
+        } catch (const UniValue& err) {
+            rejected = err["message"].get_str().find("not supported for staking") != std::string::npos;
+        }
+        BOOST_CHECK(rejected);
+
+        for (const CTxDestination& supported_dest : {dest_p2pkh, dest_p2wpkh, dest_p2tr}) {
+            JSONRPCRequest migrate_req;
+            migrate_req.context = &context;
+            migrate_req.params.setArray();
+            migrate_req.params.push_back(EncodeDestination(supported_dest));
+            migrate_req.params.push_back(1000);
+            migrate_req.params.push_back(false);
+            migrate_req.params.push_back(EncodeDestination(dest_p2sh));
+            UniValue res = optimizeutxoset().HandleRequest(migrate_req);
+            BOOST_CHECK(res.exists("tx") && !res["tx"].get_str().empty());
+        }
+
+        RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+    }
+}
+
+// blackcoin: verify shared GetOrCreateSignKey() strictly uses legacy PKHash,
+// untags stale non-PKHash SIGNKEY entries to RECEIVE, and reuses the key without burning keypool keys.
+BOOST_FIXTURE_TEST_CASE(signkey_shared_lookup_and_stale_cleanup, TestingSetup)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    LOCK(wallet.cs_wallet);
+    wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet.SetupDescriptorScriptPubKeyMans();
+
+    const CTxDestination stale_bech32 = *Assert(wallet.GetNewDestination(OutputType::BECH32, "SignKey"));
+    wallet.SetAddressBook(stale_bech32, "SignKey", AddressPurpose::SIGNKEY);
+
+    auto res1 = GetOrCreateSignKey(wallet);
+    BOOST_REQUIRE(res1);
+    BOOST_CHECK(std::holds_alternative<PKHash>(*res1));
+
+    // Stale Bech32 entry must be retagged back to RECEIVE with empty label.
+    const auto* stale_entry = wallet.FindAddressBookEntry(stale_bech32);
+    BOOST_REQUIRE(stale_entry);
+    BOOST_CHECK(stale_entry->GetLabel().empty());
+    BOOST_CHECK(stale_entry->purpose && *stale_entry->purpose == AddressPurpose::RECEIVE);
+
+    // New legacy PKHash entry must carry label "SignKey" and purpose SIGNKEY.
+    const auto* signkey_entry = wallet.FindAddressBookEntry(*res1);
+    BOOST_REQUIRE(signkey_entry);
+    BOOST_CHECK_EQUAL(signkey_entry->GetLabel(), "SignKey");
+    BOOST_CHECK(signkey_entry->purpose && *signkey_entry->purpose == AddressPurpose::SIGNKEY);
+
+    // Repeated calls must return the same PKHash without consuming keypool keys.
+    const size_t keypool_after_first = wallet.GetKeyPoolSize();
+    auto res2 = GetOrCreateSignKey(wallet);
+    BOOST_REQUIRE(res2);
+    BOOST_CHECK(*res2 == *res1);
+    BOOST_CHECK_EQUAL(wallet.GetKeyPoolSize(), keypool_after_first);
+}
+
+// blackcoin: verify checkkernel MTP boundary guard (nTime <= MTP returns found: false),
+// PoS block template fields on valid window, and persistent SignKey reuse.
+BOOST_FIXTURE_TEST_CASE(checkkernel_mtp_guard_and_pos_template, TestChain100Setup)
+{
+    // Advance tip MTP well past the first 80 mature coinbase timestamps so there are
+    // valid 16-second masked windows both <= MTP (must be rejected) and > MTP (must succeed).
+    const CScript cb_script = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
+    int64_t future_base = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockTime()) + 16000;
+    for (int i = 0; i < 11; ++i) {
+        SetMockTime(future_base + i);
+        CreateAndProcessBlock({}, cb_script);
+    }
+
+    const auto& consensus = Assert(m_node.chainman)->GetConsensus();
+    const int64_t mask = consensus.nStakeTimestampMask;
+    CBlockIndex* tip = nullptr;
+    unsigned int pos_nbits = 0;
+    unsigned int pow_nbits = 0;
+    int64_t tip_mtp = 0;
+    int64_t min_coin_time = 0;
+    {
+        LOCK(Assert(m_node.chainman)->GetMutex());
+        tip = m_node.chainman->ActiveChain().Tip();
+        pos_nbits = GetNextTargetRequired(tip, consensus, /*fProofOfStake=*/true);
+        pow_nbits = GetNextTargetRequired(tip, consensus, /*fProofOfStake=*/false);
+        tip_mtp = tip->GetMedianTimePast();
+        min_coin_time = m_node.chainman->ActiveChain()[80]->GetBlockTime();
+    }
+    BOOST_REQUIRE_NE(pos_nbits, pow_nbits);
+
+    // Find a (prevout, time) with time <= tip_mtp where CheckKernel() itself returns true.
+    COutPoint stale_prevout;
+    int64_t stale_time = 0;
+    {
+        LOCK(Assert(m_node.chainman)->GetMutex());
+        auto& coins_tip = m_node.chainman->ActiveChainstate().CoinsTip();
+        const int64_t start_stale = ((min_coin_time & ~mask) + (mask + 1));
+        for (int64_t t = start_stale; t <= tip_mtp && stale_prevout.IsNull(); t += (mask + 1)) {
+            for (size_t i = 0; i < 80; ++i) {
+                const COutPoint op(m_coinbase_txns[i]->GetHash(), 0);
+                if (CheckKernel(tip, pos_nbits, t, op, coins_tip)) {
+                    stale_prevout = op;
+                    stale_time = t;
+                    break;
+                }
+            }
+        }
+    }
+    BOOST_REQUIRE(!stale_prevout.IsNull());
+    BOOST_REQUIRE_LE(stale_time, tip_mtp);
+
+    // Find a (prevout, time) with time > tip_mtp where CheckKernel() returns true.
+    COutPoint valid_prevout;
+    int64_t valid_time = 0;
+    {
+        LOCK(Assert(m_node.chainman)->GetMutex());
+        auto& coins_tip = m_node.chainman->ActiveChainstate().CoinsTip();
+        const int64_t start_valid = ((tip_mtp & ~mask) + (mask + 1));
+        for (int64_t t = start_valid; t < start_valid + 2000 * (mask + 1) && valid_prevout.IsNull(); t += (mask + 1)) {
+            for (size_t i = 0; i < 80; ++i) {
+                const COutPoint op(m_coinbase_txns[i]->GetHash(), 0);
+                if (CheckKernel(tip, pos_nbits, t, op, coins_tip)) {
+                    valid_prevout = op;
+                    valid_time = t;
+                    break;
+                }
+            }
+        }
+    }
+    BOOST_REQUIRE(!valid_prevout.IsNull());
+    BOOST_REQUIRE_GT(valid_time, tip_mtp);
+
+    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetupDescriptorScriptPubKeyMans();
+        wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+    }
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    AddWallet(context, wallet);
+
+    auto call_checkkernel = [&](const COutPoint& op, bool create_template) {
+        UniValue input(UniValue::VOBJ);
+        input.pushKV("txid", op.hash.GetHex());
+        input.pushKV("vout", static_cast<int64_t>(op.n));
+        UniValue inputs(UniValue::VARR);
+        inputs.push_back(std::move(input));
+
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(std::move(inputs));
+        request.params.push_back(create_template);
+        return checkkernel().HandleRequest(request);
+    };
+
+    // 1. Stale window (masked nTime <= tip MTP): guard must return found: false even though CheckKernel() passed.
+    SetMockTime(stale_time);
+    UniValue res_stale = call_checkkernel(stale_prevout, /*create_template=*/true);
+    BOOST_CHECK_EQUAL(res_stale["found"].get_bool(), false);
+    BOOST_CHECK(!res_stale.exists("kernel"));
+    BOOST_CHECK(!res_stale.exists("blocktemplate"));
+    BOOST_CHECK(!res_stale.exists("blocktemplatesignkey"));
+
+    // 2. Valid window (masked nTime > tip MTP): must succeed with PoS template fields and persistent SignKey.
+    SetMockTime(valid_time);
+    UniValue res1 = call_checkkernel(valid_prevout, /*create_template=*/true);
+    BOOST_REQUIRE_EQUAL(res1["found"].get_bool(), true);
+    BOOST_CHECK_EQUAL(res1["kernel"]["txid"].get_str(), valid_prevout.hash.GetHex());
+    BOOST_CHECK_EQUAL(res1["kernel"]["vout"].getInt<int64_t>(), static_cast<int64_t>(valid_prevout.n));
+    BOOST_CHECK_EQUAL(res1["kernel"]["time"].getInt<int64_t>(), valid_time);
+    BOOST_REQUIRE(res1.exists("blocktemplate"));
+    BOOST_REQUIRE(res1.exists("blocktemplatesignkey"));
+
+    CBlock tmpl_block;
+    const auto tmpl_bytes = ParseHex(res1["blocktemplate"].get_str());
+    CDataStream ss(tmpl_bytes, SER_DISK);
+    ss >> TX_WITH_WITNESS(tmpl_block);
+    BOOST_CHECK_EQUAL(tmpl_block.nTime, static_cast<uint32_t>(valid_time));
+    BOOST_CHECK_EQUAL(tmpl_block.nBits, pos_nbits);
+    BOOST_REQUIRE_GE(tmpl_block.vtx.size(), 1U);
+    BOOST_REQUIRE_GE(tmpl_block.vtx[0]->vout.size(), 1U);
+    BOOST_CHECK(tmpl_block.vtx[0]->vout[0].IsEmpty());
+    if (tmpl_block.vtx[0]->vout.size() > 1U) {
+        // SegWit witness commitment appended by GenerateCoinbaseCommitment()
+        BOOST_CHECK_EQUAL(tmpl_block.vtx[0]->vout[1].nValue, 0);
+        BOOST_CHECK(tmpl_block.vtx[0]->vout[1].scriptPubKey.IsUnspendable());
+    }
+
+    // 3. Repeated call must reuse the exact same SignKey without shrinking the keypool.
+    const size_t keypool_after_first = WITH_LOCK(wallet->cs_wallet, return wallet->GetKeyPoolSize());
+    UniValue res2 = call_checkkernel(valid_prevout, /*create_template=*/true);
+    BOOST_REQUIRE_EQUAL(res2["found"].get_bool(), true);
+    BOOST_CHECK_EQUAL(res2["blocktemplatesignkey"].get_str(), res1["blocktemplatesignkey"].get_str());
+    BOOST_CHECK_EQUAL(WITH_LOCK(wallet->cs_wallet, return wallet->GetKeyPoolSize()), keypool_after_first);
+
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
+
+// blackcoin: verify LegacyScriptPubKeyMan::MigrateToDescriptor() emits a parseable raw(...)
+// descriptor (not unparseable addr(...)) for watch-only WitnessUnknown scripts on both
+// mixed legacy wallets (out.watch_descs) and watch-only legacy wallets (out.desc_spkms),
+// and that the migrated watch-only wallet reloads cleanly.
+BOOST_FIXTURE_TEST_CASE(migrate_legacy_watchonly_unknown_witness_script, TestingSetup)
+{
+    const CScript v14_script = GetScriptForDestination(WitnessUnknown{14U, std::vector<unsigned char>(32, 0x42)});
+    const std::string expected_prefix = "raw(" + HexStr(v14_script) + ")#";
+    MockableData reloaded_records;
+
+    // 1. Mixed legacy wallet (private keys enabled -> watch-only scripts emitted to out.watch_descs)
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        LOCK(wallet.cs_wallet);
+        auto legacy_spkm = wallet.GetOrCreateLegacyScriptPubKeyMan();
+        BOOST_REQUIRE(legacy_spkm->SetupGeneration(true));
+        {
+            LOCK(legacy_spkm->cs_KeyStore);
+            BOOST_REQUIRE(legacy_spkm->AddWatchOnly(v14_script, /*nCreateTime=*/1));
+        }
+
+        auto migrated = legacy_spkm->MigrateToDescriptor();
+        BOOST_REQUIRE(migrated.has_value());
+        bool found_raw = false;
+        for (const auto& [desc_str, _time] : migrated->watch_descs) {
+            if (desc_str.rfind(expected_prefix, 0) == 0) {
+                FlatSigningProvider provider;
+                std::string parse_err;
+                BOOST_CHECK(Parse(desc_str, provider, parse_err, /*require_checksum=*/true) != nullptr);
+                found_raw = true;
+            }
+        }
+        BOOST_CHECK(found_raw);
+    }
+
+    // 2. Watch-only legacy wallet (WALLET_FLAG_DISABLE_PRIVATE_KEYS -> emitted to out.desc_spkms)
+    {
+        CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        auto legacy_spkm = wallet.GetOrCreateLegacyScriptPubKeyMan();
+        {
+            LOCK(legacy_spkm->cs_KeyStore);
+            BOOST_REQUIRE(legacy_spkm->AddWatchOnly(v14_script, /*nCreateTime=*/1));
+        }
+
+        auto migrated = legacy_spkm->MigrateToDescriptor();
+        BOOST_REQUIRE(migrated.has_value());
+        bool found_raw = false;
+        for (const auto& spkm : migrated->desc_spkms) {
+            std::string desc_str;
+            BOOST_REQUIRE(spkm->GetDescriptorString(desc_str, /*priv=*/false));
+            if (desc_str.rfind(expected_prefix, 0) == 0) {
+                FlatSigningProvider provider;
+                std::string parse_err;
+                BOOST_CHECK(Parse(desc_str, provider, parse_err, /*require_checksum=*/true) != nullptr);
+                found_raw = true;
+            }
+        }
+        BOOST_CHECK(found_raw);
+
+        // Exercise the migration cleanup and verify the resulting descriptor wallet reloads.
+        BOOST_REQUIRE(WalletBatch(wallet.GetDatabase()).WriteBestBlock(CBlockLocator{}));
+        wallet.CacheNewScriptPubKeys({v14_script}, legacy_spkm);
+        bilingual_str error;
+        BOOST_REQUIRE(wallet.ApplyMigrationData(*migrated, error));
+        reloaded_records = GetMockableDatabase(wallet).m_records;
+    }
+
+    {
+        const std::shared_ptr<CWallet> reloaded(new CWallet(m_node.chain.get(), "", CreateMockableWalletDatabase(reloaded_records)));
+        BOOST_CHECK_EQUAL(reloaded->LoadWallet(), DBErrors::LOAD_OK);
+        BOOST_CHECK(reloaded->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
+        BOOST_CHECK(reloaded->GetLegacyScriptPubKeyMan() == nullptr);
+        LOCK(reloaded->cs_wallet);
+        BOOST_CHECK(reloaded->IsMine(v14_script) != ISMINE_NO);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -221,4 +221,95 @@ BOOST_AUTO_TEST_CASE(timestamp_abort_condition)
     BOOST_CHECK(nTime >= mtp + 1); // abort condition false
 }
 
+// blackcoin: verify stakeCache does not produce false negatives after a reorg:
+// (a) stale cached blockFromHash or height > tip falls back to live CheckKernel(),
+// (b) CacheKernel() refreshes stale entries to the replacement block and erases missing/immature ones.
+BOOST_AUTO_TEST_CASE(stakecache_reorg_fallback_and_refresh)
+{
+    const int chain_len = 13;
+    std::vector<uint256> vHashA(chain_len), vHashB(chain_len), vHashC(chain_len);
+    std::vector<CBlockIndex> vBlocksA(chain_len), vBlocksB(chain_len), vBlocksC(chain_len);
+    for (int i = 0; i < chain_len; ++i) {
+        vHashA[i] = ArithToUint256(arith_uint256(1000 + i));
+        vBlocksA[i].nHeight = i;
+        vBlocksA[i].nTime = 1700000000 + i * 64;
+        vBlocksA[i].pprev = i ? &vBlocksA[i - 1] : nullptr;
+        vBlocksA[i].phashBlock = &vHashA[i];
+        vBlocksA[i].BuildSkip();
+
+        vHashB[i] = ArithToUint256(arith_uint256(2000 + i));
+        vBlocksB[i].nHeight = i;
+        vBlocksB[i].nTime = 1700000032 + i * 64;
+        vBlocksB[i].pprev = i ? &vBlocksB[i - 1] : nullptr;
+        vBlocksB[i].phashBlock = &vHashB[i];
+        vBlocksB[i].BuildSkip();
+
+        vHashC[i] = ArithToUint256(arith_uint256(3000 + i));
+        vBlocksC[i].nHeight = i;
+        vBlocksC[i].nTime = 1700000048 + i * 64;
+        vBlocksC[i].pprev = i ? &vBlocksC[i - 1] : nullptr;
+        vBlocksC[i].phashBlock = &vHashC[i];
+        vBlocksC[i].BuildSkip();
+    }
+
+    CBlockIndex* pindexPrevA = &vBlocksA[chain_len - 1];
+    CBlockIndex* pindexPrevB = &vBlocksB[chain_len - 1];
+    CBlockIndex* pindexPrevC = &vBlocksC[chain_len - 1];
+
+    // v2 coin (coin.nTime == 0) confirmed at height 1 on chain A, then re-confirmed at height 2 on chain B.
+    CMutableTransaction tx;
+    tx.version = 2;
+    tx.nTime = 0;
+    tx.vout.emplace_back(100 * COIN, CScript() << OP_TRUE);
+    const COutPoint prevout(tx.GetHash(), 0);
+
+    CoinsViewTest backendA, backendB, backendEmpty;
+    CCoinsViewCache cacheA(&backendA), cacheB(&backendB), cacheEmpty(&backendEmpty);
+    cacheA.AddCoin(prevout, Coin(tx.vout[0], 1, false, false, 0), false);
+    cacheA.Flush();
+    cacheB.AddCoin(prevout, Coin(tx.vout[0], 2, false, false, 0), false);
+    cacheB.Flush();
+
+    // Populate stakeCache on chain A.
+    std::map<COutPoint, CStakeCache> stakeCache;
+    CacheKernel(stakeCache, prevout, pindexPrevA, cacheA);
+    BOOST_REQUIRE_EQUAL(stakeCache.size(), 1U);
+    BOOST_CHECK_EQUAL(stakeCache.at(prevout).blockFromHeight, 1);
+    BOOST_CHECK_EQUAL(stakeCache.at(prevout).blockFromHash, vHashA[1]);
+    BOOST_CHECK_EQUAL(stakeCache.at(prevout).blockFromTime, static_cast<uint32_t>(vBlocksA[1].nTime));
+
+    // Find a timestamp on chain B where the stale cached blockFromTime fails CheckStakeKernelHash(),
+    // while the live chain B blockFromTime (height 2) succeeds.
+    const unsigned int nBits = 0x1c400000; // ~50% hit rate for 100 BLK
+    uint32_t targetTime = 0;
+    for (uint32_t t = static_cast<uint32_t>(pindexPrevB->nTime + 64); t < static_cast<uint32_t>(pindexPrevB->nTime + 64 + 10000 * 16); t += 16) {
+        const bool stale_passes = CheckStakeKernelHash(pindexPrevB, nBits, static_cast<uint32_t>(vBlocksA[1].nTime), 100 * COIN, prevout, t);
+        const bool live_passes = CheckStakeKernelHash(pindexPrevB, nBits, static_cast<uint32_t>(vBlocksB[2].nTime), 100 * COIN, prevout, t);
+        if (!stale_passes && live_passes) {
+            targetTime = t;
+            break;
+        }
+    }
+    BOOST_REQUIRE_NE(targetTime, 0U);
+
+    // (a) Stale cached hash on chain B must fall back to the live UTXO check and return true.
+    BOOST_CHECK(CheckKernel(pindexPrevB, nBits, targetTime, prevout, cacheB, stakeCache));
+
+    // (a2) Stale height above current tip (GetAncestor returns nullptr) must also fall back safely.
+    std::map<COutPoint, CStakeCache> highCache;
+    highCache.emplace(prevout, CStakeCache(/*blockFromHeight_=*/999, vHashA[1], static_cast<uint32_t>(vBlocksA[1].nTime), 100 * COIN));
+    BOOST_CHECK(CheckKernel(pindexPrevB, nBits, targetTime, prevout, cacheB, highCache));
+
+    // (b) CacheKernel() on chain B must refresh the stale entry to height 2 / vHashB[2] / vBlocksB[2].nTime.
+    CacheKernel(stakeCache, prevout, pindexPrevB, cacheB);
+    BOOST_REQUIRE_EQUAL(stakeCache.size(), 1U);
+    BOOST_CHECK_EQUAL(stakeCache.at(prevout).blockFromHeight, 2);
+    BOOST_CHECK_EQUAL(stakeCache.at(prevout).blockFromHash, vHashB[2]);
+    BOOST_CHECK_EQUAL(stakeCache.at(prevout).blockFromTime, static_cast<uint32_t>(vBlocksB[2].nTime));
+
+    // (b2) On a further reorg where the coin is missing from the UTXO set, CacheKernel() must erase the stale entry.
+    CacheKernel(stakeCache, prevout, pindexPrevC, cacheEmpty);
+    BOOST_CHECK(stakeCache.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

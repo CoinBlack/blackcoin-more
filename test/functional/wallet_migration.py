@@ -41,7 +41,8 @@ class WalletMigrationTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
-        self.extra_args = [[]]
+        # blackcoin: disable background PoSMiner so SignKey creation does not consume m/0'/0'/0'
+        self.extra_args = [['-staking=0']]
         self.supports_cli = False
 
     def skip_test_if_missing_module(self):
@@ -927,10 +928,12 @@ class WalletMigrationTest(BitcoinTestFramework):
             locktime += 1
 
         # conflict with parent
-        conflict_unsigned = self.nodes[0].createrawtransaction(inputs=[conflict_utxo], outputs=[{wallet.getnewaddress(): 9.9999}])
+        # blackcoin: RBF is disabled so a conflicting tx cannot replace parent_txid in mempool;
+        # mine the conflicting tx directly with generateblock() to exercise MarkConflicted on migration.
+        conflict_unsigned = self.nodes[0].createrawtransaction(inputs=[conflict_utxo], outputs=[{wallet.getnewaddress(): 9.999}])
         conflict_signed = wallet.signrawtransactionwithwallet(conflict_unsigned)["hex"]
-        conflict_txid = self.nodes[0].sendrawtransaction(conflict_signed)
-        self.generate(self.nodes[0], 1)
+        conflict_txid = self.nodes[0].decoderawtransaction(conflict_signed)["txid"]
+        self.generateblock(self.nodes[0], def_wallet.getnewaddress(), [conflict_signed])
         assert_equal(wallet.gettransaction(txid=parent_txid)["confirmations"], -1)
         assert_equal(wallet.gettransaction(txid=child_txid)["confirmations"], -1)
         assert_equal(wallet.gettransaction(txid=conflict_txid)["confirmations"], 1)
@@ -1103,19 +1106,16 @@ class WalletMigrationTest(BitcoinTestFramework):
 
         self.generate(self.nodes[0], 6)
 
-        # Create tx and bump it to store 'replaced_by_txid' and 'replaces_txid' data within the transactions.
-        # Additionally, store an extra comment within the original tx.
+        # blackcoin: RBF (bumpfee) is disabled, so test comment and comment_to preservation across migration.
         extra_comment = "don't discard me"
-        original_tx_id = wallet.sendtoaddress(address=wallet.getnewaddress(), amount=1, comment=extra_comment)
-        bumped_tx = wallet.bumpfee(txid=original_tx_id)
+        extra_comment_to = "recipient note"
+        original_tx_id = wallet.sendtoaddress(address=wallet.getnewaddress(), amount=1, comment=extra_comment, comment_to=extra_comment_to)
 
         def check_comments():
             for record in wallet.listtransactions():
                 if record["txid"] == original_tx_id:
-                    assert_equal(record["replaced_by_txid"], bumped_tx["txid"])
                     assert_equal(record['comment'], extra_comment)
-                elif record["txid"] == bumped_tx["txid"]:
-                    assert_equal(record["replaces_txid"], original_tx_id)
+                    assert_equal(record['to'], extra_comment_to)
 
         # Pre-migration verification
         check_comments()
@@ -1184,8 +1184,7 @@ class WalletMigrationTest(BitcoinTestFramework):
         self.test_preserve_tx_extra_info()
         self.test_blank()
 
-        # Note: After this test the first 250 blocks of 'nodes[0]' are pruned
-        self.unsynced_wallet_on_pruned_node_fails()
+        # blackcoin: pruning (-prune / pruneblockchain) is disabled, so skip unsynced_wallet_on_pruned_node_fails()
 
 if __name__ == '__main__':
     WalletMigrationTest(__file__).main()
