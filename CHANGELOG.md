@@ -1,6 +1,6 @@
 # Changelog
 
-## v28.4.2 (2026-12-15)
+## v28.4.2 (2026-12-20)
 - **Checkpoints & chain data:**
   - Updated hardened Protocol V3.2 checkpoints, `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData` on mainnet (`6132000`) and testnet (`3056000`), and enforced hardened checkpoints in `AcceptBlockHeader()` so peers on pre-V3.2 forks are disconnected and discouraged immediately during header sync
   - Ignored invalid chains that fork below the last checkpoint in the large-work fork warning, so nodes upgraded from v28.4.1 with the pre-V3.2 fork's headers in their block index no longer warn "We do not appear to fully agree with our peers!" on every block
@@ -10,6 +10,7 @@
   - Moved the wall-clock `FutureDrift` check to `ContextualCheckBlockHeader()` (`BLOCK_TIME_FUTURE`), preventing honest peer bans on slight clock skew and `BLOCK_FAILED_VALID` poisoning during `-reindex-chainstate`
   - Guarded `nStakeModifier` updates in `ConnectBlock()` on `!fJustCheck` with dirty-index tracking, fixed null-tip crashes in `AutoSelectSyncCheckpoint()` / `CheckSyncCheckpoint()`, aligned rolling checkpoint depth with `nMaxReorganizationDepth` on testnet/regtest, and passed next-block time to `CTxMemPool::check()`
   - Disabled leftover RBF/TRUC checks, removed Pay-to-Anchor (P2A) and dead `SCRIPT_VERIFY_DERKEY`, and clamped `MaybeSendFeefilter()` / `-minrelaytxfee` to at least `TX_FEE_PER_KB` (`0.001 BLK/kB`)
+  - Fixed strict weak ordering in `CompareTxMemPoolEntryByDescendantScore`, included `m_unbroadcast_txids` in `DynamicMemoryUsage()`, exempted `TX_CONFLICT` / `DIFFERENT_WITNESS` from reject-filter poisoning, and returned `TX_RECONSIDERABLE` for trimmed package transactions
 - **P2P & networking:**
   - Re-enabled 2 block-relay-only outbound peers while staking (additive to the 16 full-relay slots), restoring anchor reconnection and anti-eclipse protection
   - Hardened `HeaderSpamFilter` with TTL/size-cap eviction, single-height repetition capping, and port-isolated buckets for local/inbound Tor (`127.0.0.1:<port>`) peers; discouraged peers relaying invalid PoS kernels (`BLOCK_INVALID_HEADER`)
@@ -20,11 +21,11 @@
   - Fixed `DecodeDestination()` rejecting valid mainnet Base58 addresses starting with `[bB]L[kK]` (`CoinBlack/blackcoin-more#55`)
   - Restored Blackcoin's SLIP-44 coin type (`/10h`) for mainnet descriptor wallets, fixed P2PK solving / PSBT signing / explicit `pk(...)` signing in descriptor wallets, and fixed bidirectional `P2PK` ↔ `P2PKH` input combining in `CreateCoinStake()`
   - Enforced staking-only unlock inside `CWallet::FillPSBT()` (blocking `send` / `sendall` / `walletprocesspsbt` when unlocked for staking only), closed `walletpassphrase` / `StopStake()` / multi-wallet staking races, and fixed negative `-donatetodevfund`, `-paytxfee` startup warning, and `-txversion` parsing
-  - Masked PoS block timestamps before `addPackageTxs()` with `12,000` WU coinstake reservation, applied CLI `BlockAssembler` options in `PoSMiner()`, validated `stakeCache` on reorgs, hardened `SignKey` / `checkkernel` filtering, guarded `GetMinFee()` change reduction, and excluded conflicted transactions in `AvailableCoins()`
+  - Masked PoS block timestamps before `addPackageTxs()` with `12,000` WU coinstake reservation, applied CLI `BlockAssembler` options in `PoSMiner()`, validated `stakeCache` on reorgs, hardened `SignKey` / `checkkernel` filtering and `RestoreWallet()` BDB failure cleanup, guarded `GetMinFee()` change reduction, and excluded conflicted transactions in `AvailableCoins()`
 - **RPC & indexing:**
   - Fixed `send` / `sendall` `options`, `sendmany` / `sendtoaddress` parameters, `FundTransaction()` `minconf`/`maxconf`, `getblockstats` PoS accounting, `getblocktemplate` SegWit/PoW and longpoll cutoff handling, and `checkkernel` mainnet template creation and input/cache hardening
   - Avoided redundant disk read in `getblock(verbosity=0)`, aligned `RPCResult` help schemas (`getblock`, `getblockheader`, `getdifficulty`, `getdeploymentinfo`, `getstakinginfo`, `checkkernel`, `staking`), added `.isNull()` optional-parameter guards, allowed `p2sh-segwit` in `getnewaddress`, and made `optimizeutxoset()` fail fast
-  - Fixed pre-PoSv3 `coinstatsindex` fee double-counting in `effective_subsidy` / `unclaimed_rewards`
+  - Fixed pre-PoSv3 `coinstatsindex` fee double-counting in `effective_subsidy` / `unclaimed_rewards` (nodes upgrading from `v28.4.1` with `-coinstatsindex=1` should delete and rebuild `indexes/coinstats`)
 - **Qt:**
   - Fixed `OptionsModel` `ReserveBalance` unit conversion (resolving 10^8× inflation and spurious restart prompts), restored staking-only unlock state in `UnlockContext`, fixed 32-bit overflow in `updateStakingIcon()`, included `watch_only_stake` in Overview watch-only totals, restored watch-only/external-signer send buttons, initialized `Intro` required space warning, and hid staking options under `-disablewallet`
 - **CI & packaging:**
