@@ -8,7 +8,7 @@
 - Normalized v2+ `coin.nTime` to `0` in `AddCoins()` and `CCoinsViewMemPool`, and guarded `tx.nTime` checks to v1 transactions (`nVersion < 2`) across validation and miner
 - Guarded `nStakeModifier` persistence on `!fJustCheck` and marked `pindex` dirty on change; removed dead `fInstantBan` variable
 - Moved `FutureDrift` header check to `ContextualCheckBlockHeader()` (`BLOCK_TIME_FUTURE`), null-guarded `AutoSelectSyncCheckpoint()` / `CheckSyncCheckpoint()`, and switched `AutoSelectSyncCheckpoint()` to use `nMaxReorganizationDepth`
-- Included `SCRIPT_VERIFY_TAPROOT` in `STANDARD_SCRIPT_VERIFY_FLAGS`, removed dead `SCRIPT_VERIFY_DERKEY` and `MAX_STANDARD_WITNESS_SIZE` cap, and enforced `TX_FEE_PER_KB` floor parity with `DEFAULT_MIN_RELAY_TX_FEE`
+- Completed buried-SegWit cleanup: moved `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` and `SCRIPT_VERIFY_WITNESS` into `MANDATORY_SCRIPT_VERIFY_FLAGS`, included `SCRIPT_VERIFY_TAPROOT` in `STANDARD_SCRIPT_VERIFY_FLAGS`, removed `fIncludeWitness` / `-prematurewitness`, dead `SCRIPT_VERIFY_DERKEY`, and `MAX_STANDARD_WITNESS_SIZE`, and enforced `TX_FEE_PER_KB` floor parity with `DEFAULT_MIN_RELAY_TX_FEE`
 - Updated hardened checkpoints for mainnet (`6,132,000`, locking nodes onto the Protocol V3.2 chain) and testnet (`3,056,000`), along with `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData`
 - Ignored invalid chains that fork below the last checkpoint in the large-work fork warning, so nodes upgraded from v26.2.1 with the pre-V3.2 fork's headers in their block index no longer warn "We do not appear to fully agree with our peers!" on every block
 - Passed next-block time to `CTxMemPool::check()` from `validation.cpp`
@@ -17,7 +17,7 @@
 - Hardened PoS headers-first sync (`PRESYNC`/`REDOWNLOAD`): validated PoW/PoS `nBits` and post-V2 stake timestamp masking in `HasValidProofOfWork()`, bounded single-block PoS difficulty jumps in `PermittedDifficultyTransition()`, and regenerated `headerssync-params.py` constants for Blackcoin
 - Stopped zero-penalty fake PoS block/header spam: penalized invalid PoS kernels (`BLOCK_INVALID_HEADER`), enforced hardened checkpoints on cached invalid headers, fixed `HeaderSpamFilter` peer keying/memory bounds/single-height replay/negative-arg clamping/onion isolation, and avoided double-counting on BIP-152 compact blocks
 - Improved compact blocks for PoS: populated compact caches in `BlockConnected()`, capped `vchBlockSig` size, and fell back to `GETDATA` on mutated/non-canonical block signatures
-- Scaled block download timeouts for 64s block spacing, limited `INV` header-sync fan-out, fast-forwarded stale presync peers, and dropped legacy `OLD_VERSION` (70015) compatibility
+- Scaled block download timeouts for 64s block spacing, limited `INV` header-sync fan-out, fast-forwarded stale presync peers, dropped legacy `OLD_VERSION` (70015) compatibility, restored `NODE_WITNESS` in `GetDesirableServiceFlags()`, and re-enabled pre-SegWit peer rejection in `FetchBlock()`
 
 ### Wallet & Staking
 - Hardened staking-only wallet unlock across `FillPSBT()`, `walletpassphrase`, `newkeypool`, and `listdescriptors`, and fixed multi-wallet/RPC staking data races
@@ -25,11 +25,13 @@
 - Checked `SignTransaction()` return value in `CreateCoinStake()`, guarded change reduction against negative/dust outputs, and skipped conflicted transactions (`nDepth < 0`) in `AvailableCoins()`
 - Backported safe failure cleanup for wallet dump, restore, and migration plus BDB `Files()` safety check (`#34370`)
 - Fixed P2PK solving, PSBT, and `pk()` signing in descriptor wallets, Base58Check address decoding when matching Bech32 HRP prefix, negative `-donatetodevfund` clamping, `-minstakingamount`/`-reservebalance` arg/help formatting, and `-paytxfee` high-fee warning
+- Rejected unsupported Bech32/Bech32m witness versions (`v2–v16`) and non-32-byte `v1` programs in `DecodeDestination()` (preventing `validateaddress` false positives and stuck wallet sends to incompatible fork addresses while preserving historical display), fell back to `raw(...)` descriptors in `InferScript()`, guarded address-book load/write against invalid destinations, and added `TransactionChangeType()` fallback for descriptor wallets without legacy keys
 - Replaced uncaught `std::stoi` with `GetIntArg` for `-txversion`
 
 ### RPC & Qt GUI
-- Fixed `checkkernel` on mainnet (`test_block_validity = false`, masked `pos_block_time`, safe 20-byte key-hash derivation), `submitblock` PoS `nFlags` + `cs_main` lock, `optimizeutxoset` (`amount <= 0`, `max_vsize`, empty-output guards), and `getblockstats` PoS accounting
-- Fixed RPC parameter indices/CLI conversions (`send`, `sendall`, `sendtoaddress`, `FundTransaction` `minconf`/`maxconf`), added `.isNull()` checks on optional Blackcoin RPC params, fixed `staking(true)` error handling when `!CanStake()`, and aligned `p2sh-segwit` / `bech32m` handling across address RPCs (`bech32m` remains blocked on `26.2.x`)
+- **Breaking:** Removed `-rpcserialversion` for v28.4.2 parity — RPC, REST, ZMQ, and `checkkernel` now always include witness data; any config or CLI option specifying `-rpcserialversion` (`0` or `1`) will fail startup
+- Fixed `checkkernel` on mainnet (`test_block_validity = false`, masked `pos_block_time`, safe 20-byte key-hash derivation), `getblocktemplate` stale `fPreSegWit` / `wtxid` handling, `submitblock` PoS `nFlags` + `cs_main` lock, `optimizeutxoset` (`amount <= 0`, `max_vsize`, empty-output guards), and `getblockstats` PoS accounting
+- Fixed RPC parameter indices/CLI conversions (`send`, `sendall`, `sendtoaddress`, `FundTransaction` `minconf`/`maxconf`), added `.isNull()` checks on optional Blackcoin RPC params, fixed `staking(true)` error handling when `!CanStake()`, and enabled post-Taproot `bech32m` addresses, `tr()` descriptor imports, and Qt Receive Bech32m in descriptor wallets (matching v28.4.2 while keeping `LEGACY` default)
 - Aligned `RPCResult` schemas for `getdifficulty`, `getdeploymentinfo`, `getblock`, `getstakinginfo`, `checkkernel`, and `staking`
 - Fixed Qt `ReserveBalance` unit conversion & QSettings migration, `BitcoinGUI::updateStakingIcon` 32-bit overflow, `OverviewPage` `watch_only_stake` total, `SendCoinsDialog` watch-only button, `Intro` required-space initialization, and hiding staking options when `-disablewallet` is set
 
