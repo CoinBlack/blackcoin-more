@@ -327,19 +327,17 @@ static RPCHelpMan checkkernel()
     bool fPoSCancel = false;
     int64_t nFees;
     BlockAssembler::Options options;
-    // CreateNewBlock() with pwallet == nullptr builds a PoW-shaped template (no coinstake yet);
-    // skip TestBlockValidity so it doesn't fail with reject-pow past nLastPOWBlock on mainnet,
-    // and pass the masked PoS timestamp so addPackageTxs() excludes mid-slot v1 txs and reserves coinstake weight.
+    // blackcoin: CreateNewBlock() with pwallet == nullptr and pos_block_time set builds a
+    // PoS-shaped template (PoS nBits, empty coinbase, masked nTime, BLOCK_PROOF_OF_STAKE,
+    // and +12,000 weight reserve for the external coinstake). Skip TestBlockValidity because
+    // the external staker inserts and signs vtx[1] (coinstake) and updates the witness commitment.
     options.test_block_validity = false;
-    options.pos_block_time = nTime;
+    options.pos_block_time = static_cast<uint32_t>(nTime);
     std::unique_ptr<node::CBlockTemplate> pblocktemplate(BlockAssembler{active_chainstate, &mempool, options}.CreateNewBlock(CScript(), nullptr, &fPoSCancel, &nFees));
     if (!pblocktemplate.get())
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
 
     CBlock *pblock = &pblocktemplate->block;
-    CMutableTransaction coinstakeTx(*pblock->vtx[0]);
-    pblock->nTime = coinstakeTx.nTime = nTime;
-    pblock->vtx[0] = MakeTransactionRef(std::move(coinstakeTx));
 
     CDataStream ss(SER_DISK);
     ss << TX_WITH_WITNESS(*pblock);

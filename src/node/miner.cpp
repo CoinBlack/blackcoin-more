@@ -199,10 +199,18 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     coinbaseTx.vout.resize(1);
 
     // Proof-of-work block
-    if (!pwallet) {
+    if (!pwallet && !m_options.pos_block_time) {
         pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), false);
         coinbaseTx.vout[0].scriptPubKey = scriptPubKeyIn;
         coinbaseTx.vout[0].nValue = nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus());
+    } else if (!pwallet && m_options.pos_block_time) {
+        // blackcoin: external PoS template (e.g. checkkernel): set PoS nBits, empty PoS
+        // coinbase output, masked nTime, and BLOCK_PROOF_OF_STAKE flag so callers receive
+        // a PoS-shaped template rather than a PoW coinbase/difficulty skeleton.
+        pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), true);
+        coinbaseTx.vout[0].SetEmpty();
+        coinbaseTx.nTime = pblock->nTime;
+        pblock->nFlags = CBlockIndex::BLOCK_PROOF_OF_STAKE;
     }
 
     // Proof-of-stake block
@@ -252,9 +260,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
 
     // Fill in header
     pblock->hashPrevBlock  = pindexPrev->GetBlockHash();
-    if (!pblock->IsProofOfStake())
+    if (!pblock->IsProofOfStake() && !m_options.pos_block_time)
         pblock->nTime = std::max(pindexPrev->GetMedianTimePast()+1, GetMaxTransactionTime(pblock));
-    if (!pblock->IsProofOfStake())
+    if (!pblock->IsProofOfStake() && !m_options.pos_block_time)
         UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
     pblock->nNonce         = 0;
     pblocktemplate->vTxSigOpsCost[0] = WITNESS_SCALE_FACTOR * GetLegacySigOpCount(*pblock->vtx[0]);

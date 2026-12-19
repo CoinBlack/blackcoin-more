@@ -105,15 +105,18 @@ bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t heig
     if (new_target > pos_limit) return false;
 
     // Bound single-block difficulty increases during PRESYNC (blocks forged jumps like 0x03000001):
-    // - When old_target <= posLimitV2 (Protocol V2/V3), consensus guarantees new_target >= 14/16 * old_target (0.875).
-    // - When old_target > posLimitV2 (Protocol V1), allow pre-V1-fix drops (>= old_target / 8) and the
-    //   single V1->V2 transition block (319002) clamping down to posLimitV2.
+    // - When old_target <= posLimitV2 (Protocol V2/V3), protocol rules guarantee new_target >= 14/16 * old_target (0.875).
+    // - When old_target > posLimitV2 (Protocol V1), allow pre-V1-fix drops (>= old_target / 8), and
+    //   gate the posLimitV2 clamp strictly to the single mainnet V1->V2 transition block (319002).
     arith_uint256 min_target;
     if (old_target <= pos_limit_v2) {
         min_target = old_target - (old_target >> 2); // 0.75 * old_target (safe margin below 0.875)
-    } else {
+    } else if (height == 319002) {
+        // blackcoin: single historical mainnet V1->V2 transition block clamping down to posLimitV2
         const arith_uint256 eighth = old_target >> 3;
         min_target = eighth < pos_limit_v2 ? eighth : pos_limit_v2;
+    } else {
+        min_target = old_target >> 3;
     }
     return new_target >= min_target;
 }
