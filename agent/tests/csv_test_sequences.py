@@ -6,6 +6,7 @@ from blackmore_p2sh import (
     add_rpc_args,
     build_p2sh_signed_tx,
     client_from_args,
+    csv_config_from_setup,
     parse_tx,
     sign_p2sh_input,
 )
@@ -26,7 +27,7 @@ def main():
     with open(args.setup) as f:
         setup = json.load(f)
 
-    csv_cfg = setup.get("csv_correct") or setup["csv"]
+    csv_cfg = csv_config_from_setup(setup)
     csv_wif = rpc.wallet_call("dumpprivkey", [csv_cfg["pubkey_address"]])
     csv_redeem = csv_cfg["redeem_script_hex"]
 

@@ -6,6 +6,7 @@ from blackmore_p2sh import (
     add_rpc_args,
     build_p2sh_signed_tx,
     client_from_args,
+    csv_config_from_setup,
     parse_tx,
     sign_p2sh_input,
 )
@@ -42,13 +43,14 @@ def main():
             "wif": rpc.wallet_call("dumpprivkey", [setup["cltv"]["pubkey_address"]]),
         }
     if args.csv_txid:
+        csv_cfg = csv_config_from_setup(setup)
         tests["csv"] = {
             "txid": args.csv_txid,
             "vout": args.csv_vout,
-            "redeem": setup["csv"]["redeem_script_hex"],
-            "sequence": setup["csv"].get("delay", 0),
+            "redeem": csv_cfg["redeem_script_hex"],
+            "sequence": csv_cfg.get("delay", 0),
             "locktime": 0,
-            "wif": rpc.wallet_call("dumpprivkey", [setup["csv"]["pubkey_address"]]),
+            "wif": rpc.wallet_call("dumpprivkey", [csv_cfg["pubkey_address"]]),
         }
 
     final_txs = {}

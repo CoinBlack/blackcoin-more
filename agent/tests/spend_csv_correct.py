@@ -9,6 +9,7 @@ from blackmore_p2sh import (
     client_from_args,
     parse_tx,
     sign_p2sh_input,
+    validate_csv_block_delay,
 )
 
 
@@ -33,7 +34,10 @@ def main():
     cfg = setup["csv_correct"]
     redeem = cfg["redeem_script_hex"]
     pubkey_addr = cfg["pubkey_address"]
-    sequence = cfg["delay"] if args.sequence is None else args.sequence
+    try:
+        sequence = validate_csv_block_delay(cfg["delay"] if args.sequence is None else args.sequence)
+    except ValueError as e:
+        parser.error(str(e))
     wif = rpc.wallet_call("dumpprivkey", [pubkey_addr])
 
     print(f"CSV redeem script: {redeem}")

@@ -37,10 +37,16 @@ class RPCClient:
             headers={"content-type": "text/plain;"},
             timeout=60,
         )
-        r.raise_for_status()
-        j = r.json()
-        if j.get("error"):
+        try:
+            j = r.json()
+        except ValueError:
+            r.raise_for_status()
+            raise RuntimeError(f"{method} {params}: non-JSON response: {r.text.strip()}")
+        if isinstance(j, dict) and j.get("error"):
             raise RuntimeError(f"{method} {params}: {j['error']}")
+        r.raise_for_status()
+        if not isinstance(j, dict) or "result" not in j:
+            raise RuntimeError(f"{method} {params}: malformed JSON-RPC response: {j!r}")
         return j["result"]
 
     def wallet_call(self, method: str, params=None):
@@ -113,6 +119,26 @@ def p2sh_address(redeem_hex: str, mainnet: bool = True) -> str:
     h160 = hashlib.new("ripemd160", hashlib.sha256(bytes.fromhex(redeem_hex)).digest()).digest()
     payload = bytes([version]) + h160
     return b58encode(payload + hash256(payload)[:4])
+
+
+def p2sh_script_pubkey(redeem_hex: str) -> str:
+    """Return the P2SH output scriptPubKey hex for a redeem script."""
+    h160 = hashlib.new("ripemd160", hashlib.sha256(bytes.fromhex(redeem_hex)).digest()).digest()
+    return "a914" + h160.hex() + "87"
+
+
+def csv_config_from_setup(setup: dict) -> dict:
+    """Return the current CSV entry from either the corrected or legacy setup JSON."""
+    return setup.get("csv_correct") or setup["csv"]
+
+
+MAX_CSV_BLOCK_DELAY = 0xFFFF
+
+
+def validate_csv_block_delay(delay: int) -> int:
+    if not 0 <= delay <= MAX_CSV_BLOCK_DELAY:
+        raise ValueError(f"Block-based CSV delay must be between 0 and {MAX_CSV_BLOCK_DELAY}, got {delay}")
+    return delay
 
 
 def encode_script_num(n: int) -> bytes:

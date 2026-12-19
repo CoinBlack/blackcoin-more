@@ -1,10 +1,10 @@
-# Transaction Testing: Multisig, CLTV, CSV on Blackcoin More v28.4.0
+# Transaction Testing: Multisig, CLTV, CSV on Blackcoin More v28.4.2
 
-This document records a live mainnet test of advanced script types on Blackcoin More v28.4.0.
+This document records a live mainnet test of advanced script types on Blackcoin More v28.4.2.
 
 ## Objective
 
-Test that the v28.4.0 node can:
+Test that the v28.4.2 node can:
 
 1. Create and spend **2-of-3 multisig** P2SH outputs.
 2. Create and spend **CLTV** (absolute time-locked) P2SH outputs.
@@ -14,7 +14,7 @@ The test was performed on a private mainnet node. Funds were sent from an extern
 
 ## Test Wallet
 
-A dedicated **legacy wallet** was created on the v28.4.0 node to hold the keys used inside the test scripts. Sensitive details (wallet name, RPC endpoint, keys, scripts, and addresses) are redacted in the checked-in files.
+A dedicated **legacy wallet** was created on the v28.4.2 node to hold the keys used inside the test scripts. Sensitive details (wallet name, RPC endpoint, keys, scripts, and addresses) are redacted in the checked-in files.
 
 It is a non-descriptor (legacy) wallet because custom P2SH redeem scripts are easier to import with `importaddress` in legacy wallets.
 
@@ -30,9 +30,11 @@ It is a non-descriptor (legacy) wallet because custom P2SH redeem scripts are ea
 | `blackmore_p2sh.py` | Shared RPC, Base58/WIF (mainnet + testnet/regtest), v1/v2 tx parser, minimal CScriptNum/pushdata, and low-S ECDSA signing helpers. |
 | `sign_p2sh_custom.py` | First attempt at manual signing. Has a high-S signature mistake (does not enforce low-S); kept for historical reference only. |
 | `sign_p2sh_custom_v2.py` | Reusable manual signer for CLTV/CSV-style P2SH outputs (`--rpc-url`/`RPC_URL`, `--wallet`, `--cltv-txid`, `--csv-txid`, `--return-addr`). |
+| `legacy_scripts_setup.py` | Generates fresh legacy-wallet CLTV, historical flawed CSV, and 2-of-3 multisig setup data, verifies P2SH addresses via `decodescript`, and imports them watch-only. |
+| `spend_multisig.py` | Spends a legacy 2-of-3 multisig P2SH output via `signrawtransactionwithkey`, dry-runs with `testmempoolaccept`, and broadcasts with `--broadcast`. |
 | `csv_test_sequences.py` | Tests multiple `nSequence` values for a CSV P2SH spend via `testmempoolaccept`. |
 | `csv_bypass_attempt.py` | Compares `testmempoolaccept` (or `sendrawtransaction` with `--broadcast`) across primary and `--peer-rpc-url` nodes. |
-| `csv_correct_setup.py` | Generates a fresh key, builds a minimal-encoded CSV P2SH address (`--delay`), verifies via `decodescript`, and imports watch-only. |
+| `csv_correct_setup.py` | Generates a fresh key, builds a minimal-encoded CSV P2SH address (`--delay`, block delay 0..65535), verifies via `decodescript`, and imports watch-only. |
 | `spend_csv_correct.py` | Builds, signs (low-S), and dry-runs via `testmempoolaccept` (pass `--broadcast` to call `sendrawtransaction`). |
 | `transaction_testing.md` | This documentation file. |
 
@@ -61,7 +63,7 @@ Three P2SH addresses were generated and funded with 1 BLK each. The actual addre
 
 Top-level fields:
 
-- `wallet`: name of the wallet on the v28.4.0 node (redacted placeholder).
+- `wallet`: name of the wallet on the v28.4.2 node (redacted placeholder).
 - `node`: RPC endpoint used (redacted placeholder).
 - `cltv`: all data for the CLTV test.
   - `lock_height`: absolute block height lock (`5,900,000`).
@@ -121,7 +123,7 @@ The wallet's view of the corrected CSV funding UTXO, as returned by `listunspent
 
 ### Required version
 
-All scripts were written and tested with **Python 3.x** (specifically Python 3.14 in this environment). They should work with Python 3.8 or newer.
+All scripts were written and tested with **Python 3.x** (specifically Python 3.14 in this environment). They require **Python 3.10 or newer** because `blackmore_p2sh.py` uses PEP 604 union annotations such as `str | None`.
 
 ### Required libraries
 
@@ -139,7 +141,7 @@ python3 -m venv /tmp/venv_btc
 
 ### Running a script
 
-All active scripts accept RPC settings via CLI flags (`--rpc-url`, `--rpc-user`, `--rpc-pass`, `--wallet`) or environment variables (`RPC_URL`, `RPC_USER`, `RPC_PASS`, `RPC_WALLET`) and auto-detect mainnet vs testnet/regtest via `getblockchaininfo`:
+All active scripts accept RPC settings via CLI flags (`--rpc-url`, `--rpc-user`, `--rpc-pass`, `--wallet`) or environment variables (`RPC_URL`, `RPC_USER`, `RPC_PASS`, `RPC_WALLET`). `legacy_scripts_setup.py` and `csv_correct_setup.py` detect mainnet vs testnet/signet/regtest via `getblockchaininfo` when computing P2SH addresses.
 
 ```bash
 export RPC_URL="http://127.0.0.1:25715/"
@@ -157,24 +159,25 @@ export RPC_WALLET="scripttest"
 
 ### `sign_p2sh_custom_v2.py`
 
-**Purpose**: Manually signs the CLTV and CSV spending transactions.
+**Purpose**: Manually signs CLTV/CSV-style P2SH spending transactions from a setup JSON and tests them with `testmempoolaccept`.
 
 **What it does**:
-1. Loads `blackmore_scripttest_legacy_setup.json`.
-2. Fetches the private keys for the CLTV and CSV pubkey addresses from the wallet.
-3. Builds raw transactions returning 0.999 BLK to a configured return address with a 0.001 BLK fee.
+1. Loads the `--setup` JSON (default `/tmp/blackmore_scripttest_legacy_setup.json`). For CSV, it accepts either a legacy `csv` entry or a corrected `csv_correct` entry.
+2. Fetches the private keys for the requested CLTV and/or CSV pubkey addresses from the wallet.
+3. Builds raw transactions spending `--cltv-txid`/`--csv-txid` to `--return-addr` for `--amount` BLK (using the CLTV `lock_height` as `locktime` and the CSV `delay` as `nSequence`).
 4. Computes the legacy Bitcoin sighash for P2SH (`SIGHASH_ALL`).
 5. Signs with the `ecdsa` library, enforcing **low-S**.
 6. Builds a P2SH `scriptSig` as `<sig> <redeem_script>`.
-7. Calls `testmempoolaccept` on the v28.4.0 node.
-8. Saves passing transactions to `blackmore_scripttest_manual_signed_v2.json`.
+7. Calls `testmempoolaccept` on the node.
+8. Saves passing transactions to `--out` (default `/tmp/blackmore_scripttest_manual_signed_v2.json`).
 
-**Key parameters**:
-- `NODE`, `WALLET`: RPC endpoint and wallet name (redact before sharing).
-- `RETURN_ADDR`: destination address for returned funds (redact before sharing).
-- `FEE`, `AMOUNT`: fee and output amount.
-- `CLTV_LOCK_HEIGHT`: absolute block height used in the CLTV script.
-- `CSV_DELAY`: relative delay used in the CSV script.
+**Key options**:
+- `--rpc-url`/`RPC_URL`, `--rpc-user`/`RPC_USER`, `--rpc-pass`/`RPC_PASS`, `--wallet`/`RPC_WALLET`: RPC settings.
+- `--setup`: setup JSON path.
+- `--return-addr` (required): destination address for returned funds.
+- `--amount`: output amount in BLK (default `0.999`).
+- `--cltv-txid`/`--cltv-vout`, `--csv-txid`/`--csv-vout`: funding outpoints (provide at least one).
+- `--out`: output JSON path for passing signed transactions.
 
 ### `csv_test_sequences.py`
 
@@ -193,14 +196,15 @@ non-mandatory-script-verify-flag (unknown error)
 
 ### `csv_bypass_attempt.py`
 
-**Purpose**: Try to broadcast the CSV transaction directly to both v26.2.0 and v28.4.0 nodes without going through `testmempoolaccept`.
+**Purpose**: Compare the same CSV spend across a primary node and an optional peer node using `testmempoolaccept` (default) or `sendrawtransaction` (`--broadcast`).
 
 **What it does**:
-- Builds the same CSV spend as `csv_test_sequences.py`.
-- Calls `sendrawtransaction` on both the v26.2.0 and v28.4.0 test nodes.
-- Prints the result of each attempt.
+- Loads a setup JSON (`csv_correct` or legacy `csv`) and builds/signs the CSV spend with `--sequence`.
+- Calls `testmempoolaccept` by default, or `sendrawtransaction` when `--broadcast` is passed.
+- Queries the primary node and, if `--peer-rpc-url` is supplied, a second node (e.g. v26.2 vs v28.4.2).
+- Prints the result or RPC error for each node.
 
-Both nodes rejected the transaction.
+In the historical run, both nodes rejected the flawed CSV transaction.
 
 ### `csv_correct_setup.py`
 
@@ -208,10 +212,10 @@ Both nodes rejected the transaction.
 
 **What it does**:
 1. Fetches a new legacy address and public key from the configured test wallet.
-2. Builds the redeem script using `OP_1` (`0x51`) for a relative delay of 1 block.
+2. Builds the redeem script using minimal Script encoding for `--delay` (block delay 0..65535; default 1).
 3. Computes the P2SH address manually (matching `decodescript`).
 4. Imports the P2SH address as watch-only.
-5. Saves the setup to `blackmore_csv_correct_setup.json`.
+5. Saves the setup to `--out` (default `/tmp/blackmore_csv_correct_setup.json`).
 
 **Output**: A single P2SH address to fund for the corrected CSV test.
 
@@ -222,11 +226,30 @@ Both nodes rejected the transaction.
 **What it does**:
 1. Loads `blackmore_csv_correct_setup.json`.
 2. Fetches the private key for the CSV pubkey address.
-3. Builds a raw spend with input `nSequence = 1` (matching the CSV delay).
+3. Builds a raw spend with input `nSequence` set to the setup `delay` (or `--sequence`); default delay is 1.
 4. Manually signs with low-S enforcement.
 5. Calls `testmempoolaccept`.
-6. Broadcasts with `sendrawtransaction`.
-7. Saves the result to `blackmore_csv_correct_result.json`.
+6. Broadcasts with `sendrawtransaction` only if `--broadcast` is passed; otherwise exits after the dry run.
+7. Saves the result to `--out` (default `/tmp/blackmore_csv_correct_result.json`).
+
+### `legacy_scripts_setup.py`
+
+**Purpose**: Generate fresh legacy-wallet keys and P2SH setup data for the CLTV, historical flawed CSV, and 2-of-3 multisig tests.
+
+**What it does**:
+1. Generates legacy addresses and public keys for CLTV, CSV, and three multisig signers.
+2. Builds the redeem scripts with minimal Script encoding for CLTV/multisig and the historical non-minimal `<0>` CSV script.
+3. Verifies each P2SH address against `decodescript` and imports it as watch-only.
+4. Saves the setup to `--out` (default `/tmp/blackmore_scripttest_legacy_setup.json`).
+
+### `spend_multisig.py`
+
+**Purpose**: Spend a legacy 2-of-3 multisig P2SH output using `signrawtransactionwithkey`.
+
+**What it does**:
+1. Loads the legacy setup JSON and fetches the three private keys from the wallet.
+2. Builds and signs the raw transaction with the multisig redeem script metadata.
+3. Calls `testmempoolaccept`; pass `--broadcast` to call `sendrawtransaction`.
 
 ### `sign_p2sh_custom.py`
 
@@ -287,7 +310,7 @@ non-mandatory-script-verify-flag (unknown error)
 
 This is **not a bug in Blackcoin or Bitcoin**; it is the expected behavior. The bug was in the test setup.
 
-Because the redeem script is committed to by the P2SH hash, it **cannot be changed** after funding. The 1 BLK is therefore not spendable through normal `sendrawtransaction` on either v26.2.0 or v28.4.0.
+Because the redeem script is committed to by the P2SH hash, it **cannot be changed** after funding. The 1 BLK is therefore not spendable through normal `sendrawtransaction` on either v26.2.0 or v28.4.2.
 
 #### Did the flawed CSV transaction end up in the mempool?
 
@@ -295,9 +318,9 @@ Because the redeem script is committed to by the P2SH hash, it **cannot be chang
 
 | Step | Action | Result |
 |---|---|---|
-| 1 | `testmempoolaccept` on v28.4.0 | ❌ Rejected: `non-mandatory-script-verify-flag (unknown error)` |
+| 1 | `testmempoolaccept` on v28.4.2 | ❌ Rejected: `non-mandatory-script-verify-flag (unknown error)` |
 | 2 | `testmempoolaccept` on v26.2.0 | ❌ Rejected: `non-mandatory-script-verify-flag (unknown error)` |
-| 3 | `sendrawtransaction` on v28.4.0 | ❌ Rejected (HTTP 500) |
+| 3 | `sendrawtransaction` on v28.4.2 | ❌ Rejected (HTTP 500) |
 | 4 | `sendrawtransaction` on v26.2.0 | ❌ Rejected (HTTP 500) |
 
 The 1 BLK remains unspent at the redacted funding address.
@@ -328,11 +351,11 @@ A new test was run with a correctly minimal-encoded CSV script.
 
 ## Code Comparison with Bitcoin Core
 
-The CSV minimal-data behavior is **identical** between Blackcoin More 28.4.0 and Bitcoin Core.
+The CSV minimal-data behavior is **identical** between Blackcoin More 28.4.2 and Bitcoin Core.
 
 ### `OP_CHECKSEQUENCEVERIFY`
 
-Blackcoin More 28.4.0 (`src/script/interpreter.cpp`):
+Blackcoin More 28.4.2 (`src/script/interpreter.cpp`):
 
 ```cpp
 const CScriptNum nSequence(stacktop(-1), fRequireMinimal, 5);
@@ -386,27 +409,48 @@ Examples:
 | 16 | `60b27521<pubkey>ac` |
 | 17 | `0111b27521<pubkey>ac` |
 
-For values `1`–`16`, use opcodes `OP_1`–`OP_16` (`51`–`60`). For value `0`, use `OP_0` (`00`). For larger values, use the minimal CScriptNum push.
+For values `1`–`16`, use opcodes `OP_1`–`OP_16` (`51`–`60`). For value `0`, use `OP_0` (`00`). For larger block-delay values (17–65535), use the minimal CScriptNum push; `csv_correct_setup.py` validates `--delay` against this block-based CSV range.
 
 ## Reproducing the Test
 
 ### Full test (multisig + CLTV + first CSV attempt)
 
-1. Set up the Python environment:
+1. Set up the Python environment (Python 3.10+):
    ```bash
    python3 -m venv /tmp/venv_btc
    /tmp/venv_btc/bin/pip install ecdsa requests
    ```
-2. Ensure a legacy wallet exists on the v28.4 node (note: creating a legacy BDB wallet in v28.4 requires `-deprecatedrpc=create_bdb` on `blackmored`):
+2. Ensure a legacy wallet exists on the v28.4.2 node (note: creating a legacy BDB wallet in v28.4.2 requires `-deprecatedrpc=create_bdb` on `blackmored`):
    ```bash
    curl -u <rpcuser>:<rpcpassword> --data-binary '{"jsonrpc":"1.0","method":"createwallet","params":["<wallet_name>",false,false,"",false,false]}' -H 'content-type: text/plain;' http://<node>:<port>/
    ```
-3. Generate keys, build scripts, and import P2SH addresses by running the setup portion of `sign_p2sh_custom_v2.py`.
-4. Send small amounts to the three P2SH addresses.
-5. Wait for confirmations.
-6. Run `sign_p2sh_custom_v2.py` to sign and test CLTV/CSV spends.
-7. For multisig, use `signrawtransactionwithkey` with the three private keys, as shown in the multisig section above.
-8. Broadcast passing transactions with `sendrawtransaction`.
+3. Set RPC settings for the helper scripts (or pass the equivalent flags to each command):
+   ```bash
+   export RPC_URL="http://127.0.0.1:25715/"
+   export RPC_USER="your_rpc_user"
+   export RPC_PASS="your_rpc_pass"
+   export RPC_WALLET="<wallet_name>"
+   ```
+4. Generate fresh CLTV/CSV/multisig keys, redeem scripts, P2SH addresses, and setup JSON:
+   ```bash
+   /tmp/venv_btc/bin/python agent/tests/legacy_scripts_setup.py --lock-height 5900000
+   ```
+   The script writes `/tmp/blackmore_scripttest_legacy_setup.json`, imports the three P2SH addresses watch-only, and prints them.
+5. Send 1 BLK to each of the printed CLTV, CSV, and Multisig P2SH addresses and wait for confirmation. The CLTV script requires the chain height to be at least the configured lock height (`5,900,000` by default).
+6. Sign and test the CLTV spend (add `--csv-txid <CSV_FUNDING_TXID> --csv-vout <CSV_VOUT>` to reproduce the expected policy rejection of the historical flawed CSV script):
+   ```bash
+   /tmp/venv_btc/bin/python agent/tests/sign_p2sh_custom_v2.py \
+     --cltv-txid <CLTV_FUNDING_TXID> --cltv-vout <CLTV_VOUT> \
+     --return-addr <RETURN_ADDRESS>
+   ```
+   Passing transactions are saved to `/tmp/blackmore_scripttest_manual_signed_v2.json`; broadcast the CLTV hex from that file with `sendrawtransaction`.
+7. Sign, test, and optionally broadcast the multisig spend:
+   ```bash
+   /tmp/venv_btc/bin/python agent/tests/spend_multisig.py \
+     --txid <MULTISIG_FUNDING_TXID> --vout <MULTISIG_VOUT> \
+     --return-addr <RETURN_ADDRESS>
+   # add --broadcast to call sendrawtransaction after testmempoolaccept passes
+   ```
 
 ### Corrected CSV test only
 
@@ -415,15 +459,25 @@ For values `1`–`16`, use opcodes `OP_1`–`OP_16` (`51`–`60`). For value `0`
    python3 -m venv /tmp/venv_btc
    /tmp/venv_btc/bin/pip install ecdsa requests
    ```
-2. Run `csv_correct_setup.py` to generate the P2SH funding address:
+2. Set RPC settings (or pass flags to the commands below):
    ```bash
-   /tmp/venv_btc/bin/python agent/tests/csv_correct_setup.py
+   export RPC_URL="http://127.0.0.1:25715/"
+   export RPC_USER="your_rpc_user"
+   export RPC_PASS="your_rpc_pass"
+   export RPC_WALLET="<wallet_name>"
    ```
-3. Send funds to the printed P2SH address.
-4. Wait for at least **1 confirmation**.
-5. Run `spend_csv_correct.py` to sign and broadcast the spend:
+3. Run `csv_correct_setup.py` to generate the P2SH funding address (default delay 1 block):
    ```bash
-   /tmp/venv_btc/bin/python agent/tests/spend_csv_correct.py
+   /tmp/venv_btc/bin/python agent/tests/csv_correct_setup.py --delay 1
+   ```
+   This writes `/tmp/blackmore_csv_correct_setup.json` and prints the P2SH funding address.
+4. Send 1 BLK to the printed P2SH address and wait for at least 1 confirmation (or at least `delay` confirmations if you used a larger `--delay`).
+5. Sign and test the spend (dry run), then broadcast by adding `--broadcast`:
+   ```bash
+   /tmp/venv_btc/bin/python agent/tests/spend_csv_correct.py \
+     --txid <FUNDING_TXID> --vout <FUNDING_VOUT> \
+     --return-addr <RETURN_ADDRESS>
+   # add --broadcast to call sendrawtransaction
    ```
 
 ## Appendix: Key RPC Commands Used
