@@ -3606,7 +3606,9 @@ void PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef& ptx
             // because we should not download or submit this transaction by itself again, but may
             // submit it as part of a package later.
             RecentRejectsReconsiderableFilter().insert(ptx->GetWitnessHash().ToUint256());
-        } else {
+        } else if (state.GetResult() != TxValidationResult::TX_CONFLICT) {
+            // Do not add TX_CONFLICT to the reject filter (e.g. a witness-stripped copy of a
+            // witnessed mempool parent has wtxid == txid and would poison parent txid lookups).
             RecentRejectsFilter().insert(ptx->GetWitnessHash().ToUint256());
         }
         m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
@@ -3700,13 +3702,21 @@ void PeerManagerImpl::ProcessPackageResult(const PackageToValidate& package_to_v
                     break;
                 }
                 case MempoolAcceptResult::ResultType::INVALID:
-                case MempoolAcceptResult::ResultType::DIFFERENT_WITNESS:
                 {
                     // Don't add to vExtraTxnForCompact, as these transactions should have already been
                     // added there when added to the orphanage or rejected for TX_RECONSIDERABLE.
                     // This should be updated if package submission is ever used for transactions
                     // that haven't already been validated before.
                     ProcessInvalidTx(nodeid, tx, tx_result.m_state, /*maybe_add_extra_compact_tx=*/false);
+                    break;
+                }
+                case MempoolAcceptResult::ResultType::DIFFERENT_WITNESS:
+                {
+                    // A same-txid transaction already exists in the mempool. Avoid calling
+                    // ProcessInvalidTx() (which would insert the wtxid into RecentRejectsFilter()),
+                    // but still clean up any pending request or stale orphan entry.
+                    m_txrequest.ForgetTxHash(tx->GetWitnessHash());
+                    m_orphanage.EraseTx(tx->GetWitnessHash());
                     break;
                 }
                 case MempoolAcceptResult::ResultType::MEMPOOL_ENTRY:
