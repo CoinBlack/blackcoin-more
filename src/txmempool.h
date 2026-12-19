@@ -99,7 +99,7 @@ public:
         double f2 = a_size * b_mod_fee;
 
         if (f1 == f2) {
-            return a.GetTime() >= b.GetTime();
+            return a.GetTime() > b.GetTime();
         }
         return f1 < f2;
     }
