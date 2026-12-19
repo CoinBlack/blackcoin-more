@@ -79,6 +79,7 @@
 #include <exception>
 #include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <variant>
@@ -550,12 +551,20 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
 
     // Remove created wallet path only when loading fails
     if (!wallet) {
-        if (wallet_file_copied) fs::remove(wallet_file);
-        // Clean up the parent directory if we created it during restoration.
-        // As we have created it, it must be empty after deleting the wallet file.
+        // blackcoin: use error-code-safe cleanup; BDB may create .walletlock, db.log, and database/
+        // before LoadWallet() fails, so deleting only wallet_file would leave wallet_path non-empty.
         if (created_parent_dir) {
-            Assume(fs::is_empty(wallet_path));
-            fs::remove(wallet_path);
+            std::error_code ec;
+            fs::remove_all(wallet_path, ec);
+            if (ec) {
+                LogPrintf("Failed to clean up restored wallet directory '%s': %s\n", fs::PathToString(wallet_path), ec.message());
+            }
+        } else if (wallet_file_copied) {
+            std::error_code ec;
+            fs::remove(wallet_file, ec);
+            if (ec) {
+                LogPrintf("Failed to clean up restored wallet file '%s': %s\n", fs::PathToString(wallet_file), ec.message());
+            }
         }
     }
 
