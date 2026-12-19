@@ -55,7 +55,7 @@ class ValidateAddressMainTest(BitcoinTestFramework):
         self.check_valid(byte_to_base58(pkh_hash, 25), "76a914" + pkh_hash.hex() + "88ac")
         self.check_valid(byte_to_base58(sh_hash, 85), "a914" + sh_hash.hex() + "87")
 
-        # Unsupported witness versions (v2-v16, including QQfork v14-v16)
+        # Unsupported witness versions (v2-v16)
         for version, program in [
             (2, bytes([0x42]) * 32),
             (14, bytes([0x42]) * 32),
