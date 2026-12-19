@@ -1,6 +1,6 @@
 # Changelog
 
-## v26.2.2 (2026-12-15)
+## v26.2.2 (2026-12-20)
 ### Security & Protocol Validation
 - Fixed header `nFlags` vs. block `IsProofOfStake()` desync (`nLastPOWBlock` and PoS difficulty parity enforced across `ProcessNetBlock`, `ContextualCheckBlock`, `AcceptBlock`, and `ConnectBlock`; `CheckMerkleRoot` runs before `CheckBlockHeader`)
 - Fixed `CheckTxInputs()` maturity and minimum-fee enforcement under Protocol V3.2 using deterministic block time
@@ -12,6 +12,7 @@
 - Updated hardened checkpoints for mainnet (`6,132,000`, locking nodes onto the Protocol V3.2 chain) and testnet (`3,056,000`), along with `defaultAssumeValid`, `nMinimumChainWork`, and `chainTxData`
 - Ignored invalid chains that fork below the last checkpoint in the large-work fork warning, so nodes upgraded from v26.2.1 with the pre-V3.2 fork's headers in their block index no longer warn "We do not appear to fully agree with our peers!" on every block
 - Passed next-block time to `CTxMemPool::check()` from `validation.cpp`
+- Fixed strict weak ordering in `CompareTxMemPoolEntryByDescendantScore`, included `m_unbroadcast_txids` in `DynamicMemoryUsage()`, and exempted `TX_CONFLICT` from reject-filter poisoning
 
 ### P2P & Networking
 - Hardened PoS headers-first sync (`PRESYNC`/`REDOWNLOAD`): validated PoW/PoS `nBits` and post-V2 stake timestamp masking in `HasValidProofOfWork()`, bounded single-block PoS difficulty jumps in `PermittedDifficultyTransition()`, and regenerated `headerssync-params.py` constants for Blackcoin
