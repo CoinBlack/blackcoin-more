@@ -3363,7 +3363,8 @@ bool PeerManagerImpl::ProcessOrphanTx(Peer& peer)
             // Has inputs but not accepted to mempool
             // Probably non-standard or insufficient fee
             LogPrint(BCLog::TXPACKAGES, "   removed orphan tx %s (wtxid=%s)\n", orphanHash.ToString(), orphan_wtxid.ToString());
-            if (state.GetResult() != TxValidationResult::TX_WITNESS_STRIPPED) {
+            if (state.GetResult() != TxValidationResult::TX_WITNESS_STRIPPED &&
+                state.GetResult() != TxValidationResult::TX_CONFLICT) {
                 // We can add the wtxid of this transaction to our reject filter.
                 // Do not add txids of witness transactions or witness-stripped
                 // transactions to the filter, as they can have been malleated;
@@ -4668,7 +4669,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 // See also comments in https://github.com/bitcoin/bitcoin/pull/18044#discussion_r443419034
                 // for concerns around weakening security of unupgraded nodes
                 // if we start doing this too early.
-                m_recent_rejects.insert(tx.GetWitnessHash().ToUint256());
+                if (state.GetResult() != TxValidationResult::TX_CONFLICT) {
+                    // Do not add TX_CONFLICT to the reject filter (e.g. a witness-stripped copy of
+                    // a witnessed mempool parent has wtxid == txid and would poison parent txid lookups).
+                    m_recent_rejects.insert(tx.GetWitnessHash().ToUint256());
+                }
                 m_txrequest.ForgetTxHash(tx.GetWitnessHash());
                 // If the transaction failed for TX_INPUTS_NOT_STANDARD,
                 // then we know that the witness was irrelevant to the policy
