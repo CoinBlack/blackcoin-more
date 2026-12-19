@@ -199,7 +199,7 @@ BOOST_AUTO_TEST_CASE(key_io_reject_unknown_witness_versions)
 {
     SelectParams(ChainType::MAIN);
 
-    // 1. Witness versions v2..v16 (including QQfork v14 blk1w..., v15 blk10..., v16 blk1s...)
+    // 1. Witness versions v2..v16 (e.g. v14 blk1w..., v15 blk10..., v16 blk1s...)
     for (unsigned int ver : {2U, 3U, 14U, 15U, 16U}) {
         const std::vector<unsigned char> prog(32, static_cast<unsigned char>(ver));
         const WitnessUnknown wu{ver, prog};
