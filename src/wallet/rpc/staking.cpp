@@ -342,7 +342,7 @@ static RPCHelpMan checkkernel()
     pblock->vtx[0] = MakeTransactionRef(std::move(coinstakeTx));
 
     CDataStream ss(SER_DISK);
-    ss << RPCTxSerParams(*pblock);
+    ss << TX_WITH_WITNESS(*pblock);
 
     result.pushKV("blocktemplate", HexStr(ss));
     result.pushKV("blocktemplatefees", nFees);

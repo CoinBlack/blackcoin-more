@@ -962,7 +962,14 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
         key >> strAddress;
         std::string label;
         value >> label;
-        pwallet->m_address_book[DecodeDestination(strAddress)].SetLabel(label);
+        // blackcoin: skip unsupported/invalid stored addresses without erasing DB rows
+        // so they do not collapse onto the CNoDestination{} key in m_address_book.
+        const CTxDestination dest{DecodeDestination(strAddress)};
+        if (!IsValidDestination(dest)) {
+            pwallet->WalletLogPrintf("Warning: ignoring unsupported/invalid address '%s' in wallet DB (name record)\n", strAddress);
+            return DBErrors::LOAD_OK;
+        }
+        pwallet->m_address_book[dest].SetLabel(label);
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, name_res.m_result);
@@ -974,11 +981,17 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
         key >> strAddress;
         std::string purpose_str;
         value >> purpose_str;
+        // blackcoin: skip unsupported/invalid stored addresses without erasing DB rows.
+        const CTxDestination dest{DecodeDestination(strAddress)};
+        if (!IsValidDestination(dest)) {
+            pwallet->WalletLogPrintf("Warning: ignoring unsupported/invalid address '%s' in wallet DB (purpose record)\n", strAddress);
+            return DBErrors::LOAD_OK;
+        }
         std::optional<AddressPurpose> purpose{PurposeFromString(purpose_str)};
         if (!purpose) {
             pwallet->WalletLogPrintf("Warning: nonstandard purpose string '%s' for address '%s'\n", purpose_str, strAddress);
         }
-        pwallet->m_address_book[DecodeDestination(strAddress)].purpose = purpose;
+        pwallet->m_address_book[dest].purpose = purpose;
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, purpose_res.m_result);
@@ -990,7 +1003,12 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
         key >> strAddress;
         key >> strKey;
         value >> strValue;
-        const CTxDestination& dest{DecodeDestination(strAddress)};
+        // blackcoin: skip unsupported/invalid stored addresses without erasing DB rows.
+        const CTxDestination dest{DecodeDestination(strAddress)};
+        if (!IsValidDestination(dest)) {
+            pwallet->WalletLogPrintf("Warning: ignoring unsupported/invalid address '%s' in wallet DB (destdata record)\n", strAddress);
+            return DBErrors::LOAD_OK;
+        }
         if (strKey.compare("used") == 0) {
             // Load "used" key indicating if an IsMine address has
             // previously been spent from with avoid_reuse option enabled.

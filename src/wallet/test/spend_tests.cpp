@@ -20,6 +20,16 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
 {
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    // blackcoin: regtest nCoinbaseMaturity=10 yields 91 mature coinbases; lock all but one so
+    // coin selection exercises the single-coinbase leftover-change path this test targets.
+    {
+        LOCK(wallet->cs_wallet);
+        auto coins = AvailableCoins(*wallet).All();
+        BOOST_REQUIRE(!coins.empty());
+        for (size_t i = 1; i < coins.size(); ++i) {
+            wallet->LockCoin(coins[i].outpoint);
+        }
+    }
 
     // Check that a subtract-from-recipient transaction slightly less than the
     // coinbase input amount does not create a change output (because it would
@@ -27,10 +37,11 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
     // leftover input amount which would have been change to the recipient
     // instead of the miner.
     auto check_tx = [&wallet](CAmount leftover_input_amount) {
-        CRecipient recipient{PubKeyDestination({}), 50 * COIN - leftover_input_amount, /*subtract_fee=*/true};
+        // blackcoin: PoW coinbase subsidy is 10000 BLK, min fee rate is 100000 sat/kvB
+        CRecipient recipient{PubKeyDestination({}), 10000 * COIN - leftover_input_amount, /*subtract_fee=*/true};
         constexpr int RANDOM_CHANGE_POSITION = -1;
         CCoinControl coin_control;
-        coin_control.m_feerate.emplace(10000);
+        coin_control.m_feerate.emplace(100000);
         coin_control.fOverrideFeeRate = true;
         // We need to use a change type with high cost of change so that the leftover amount will be dropped to fee instead of added as a change output
         coin_control.m_change_type = OutputType::LEGACY;
@@ -73,13 +84,16 @@ BOOST_FIXTURE_TEST_CASE(wallet_duplicated_preset_inputs_test, TestChain100Setup)
     LOCK(wallet->cs_wallet);
     auto available_coins = AvailableCoins(*wallet);
     std::vector<COutput> coins = available_coins.All();
-    // Preselect the first 3 UTXO (150 BTC total)
+    // Preselect the first 3 UTXO (30,000 BLK total)
     std::set<COutPoint> preset_inputs = {coins[0].outpoint, coins[1].outpoint, coins[2].outpoint};
 
-    // Try to create a tx that spends more than what preset inputs + wallet selected inputs are covering for.
-    // The wallet can cover up to 200 BTC, and the tx target is 299 BTC.
+    // blackcoin: derive target dynamically from actual wallet balance so it exceeds
+    // total_balance (cannot be funded) while staying below total_balance + 3 * 10000 BLK
+    // (would wrongly appear fundable if preset inputs were double-counted).
+    const CAmount total_balance = available_coins.GetTotalAmount();
+    const CAmount target_amount = total_balance + 1000 * COIN;
     std::vector<CRecipient> recipients{{*Assert(wallet->GetNewDestination(OutputType::BECH32, "dummy")),
-                                           /*nAmount=*/299 * COIN, /*fSubtractFeeFromAmount=*/true}};
+                                           /*nAmount=*/target_amount, /*fSubtractFeeFromAmount=*/true}};
     CCoinControl coin_control;
     coin_control.m_allow_other_inputs = true;
     for (const auto& outpoint : preset_inputs) {

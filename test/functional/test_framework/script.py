@@ -741,6 +741,9 @@ def SegwitV0SignatureMsg(script, txTo, inIdx, hashtype, amount):
 
     ss = bytes()
     ss += struct.pack("<i", txTo.nVersion)
+    # blackcoin: match SignatureHash() (WITNESS_V0) which serializes nTime for signed int32 version < 2
+    if txTo.nVersion < 2:
+        ss += struct.pack("<I", txTo.nTime)
     ss += ser_uint256(hashPrevouts)
     ss += ser_uint256(hashSequence)
     ss += txTo.vin[inIdx].prevout.serialize()

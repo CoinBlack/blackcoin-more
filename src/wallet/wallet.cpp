@@ -2267,8 +2267,9 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
         return *change_type;
     }
 
-    // if m_default_address_type is legacy, use legacy address as change.
-    if (m_default_address_type == OutputType::LEGACY) {
+    // if m_default_address_type is legacy, use legacy address as change when available.
+    // blackcoin: fall through if this wallet has no internal legacy descriptor (e.g. Taproot/Bech32-only wallet)
+    if (m_default_address_type == OutputType::LEGACY && GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/true)) {
         return OutputType::LEGACY;
     }
 
@@ -2418,6 +2419,13 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
 
 bool CWallet::SetAddressBookWithDB(WalletBatch& batch, const CTxDestination& address, const std::string& strName, const std::optional<AddressPurpose>& new_purpose)
 {
+    // blackcoin: Do not persist address book entries for destinations that
+    // DecodeDestination() rejects (e.g. unknown witness versions), since
+    // LoadAddressBookRecords() ignores those records on the next wallet load.
+    if (!IsValidDestination(address) || !IsValidDestinationString(EncodeDestination(address))) {
+        return true;
+    }
+
     bool fUpdated = false;
     bool is_mine;
     std::optional<AddressPurpose> purpose;
@@ -4126,6 +4134,8 @@ bool CWallet::ApplyMigrationData(MigrationData& data, bilingual_str& error)
         WalletBatch batch{wallet.GetDatabase()};
         for (const auto& [destination, addr_book_data] : wallet.m_address_book) {
             auto address{EncodeDestination(destination)};
+            // blackcoin: avoid persisting entries that would be ignored on reload.
+            if (!IsValidDestinationString(address)) continue;
             std::optional<std::string> label = addr_book_data.IsChange() ? std::nullopt : std::make_optional(addr_book_data.GetLabel());
             // don't bother writing default values (unknown purpose)
             if (addr_book_data.purpose) batch.WritePurpose(address, PurposeToString(*addr_book_data.purpose));
